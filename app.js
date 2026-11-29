@@ -561,7 +561,15 @@ async function showDashboard(openEntryId=null){
    :"Use the Entry Key from an earlier letter to connect it to your account.");
   claimCard.append(workspaceLink("Check for a nomination",findLink));root.append(claimCard);
   const currentEntry=entries.find(entry=>entry.cycle===settings.cycle);
-  if(!currentEntry){
+   if(currentEntry?.type==="nomination"){
+    const {entry}=await call("getMyEntry",{entryId:currentEntry.entryId});
+    if(location.hash!=="#dashboard"||!accountNeeded())return;
+    const next=workspaceCard("Your Beacon nomination","Your nomination is your official entry. Complete the remaining requirements from your dashboard.");
+    next.append(workspaceFacts([["Nomination","Connected"],["References",statusText(entry.referenceStatus)],["Guardian permission",statusText(entry.guardianStatus)]]));
+    if(entry.nominationFollowUp)next.append(nominationFollowUpPanel(entry,root));
+    root.prepend(next);
+   }
+  if(!currentEntry&&!submitted.nominationConnection?.pending){
    const start=workspaceCard(draft.draft?"Saved application":"Apply for recognition",
     draft.draft?(draft.updatedAt?"Last saved "+timestamp(draft.updatedAt)+".":"Your progress is saved."):
     "Enter the Class of "+settings.cycle+" selection cycle.");
@@ -884,6 +892,9 @@ $("reference-questions").replaceChildren(...prompts.map((q,i)=>{
 const nominationLookupForm=$("nomination-lookup-form"),nominationConnectionForm=$("nomination-connection-form");
 const nominationLookupResult=$("nomination-lookup-result");
 let nominationLookupName="",nominationConnectionUid=null;
+let nominationAuthBusy=false;
+const nominationInlineAuth=$("nomination-inline-auth");
+const nominationVerify=$("nomination-inline-verify");
 function refreshNominationLookup(){
  const enabled=settings.nominationNameLookup===true,signed=accountNeeded();
  const matched=enabled&&!!nominationLookupName;
@@ -891,9 +902,50 @@ function refreshNominationLookup(){
  $("nomination-lookup-unavailable").hidden=enabled;
  nominationLookupForm.hidden=!enabled;
  $("nomination-lookup-account").hidden=!matched||signed;
- nominationConnectionForm.hidden=!matched||!signed||connected;
+ nominationVerify.hidden=!matched||!signed||!!currentUser?.emailVerified||connected;
+ $("nomination-lookup-step").textContent=connected?"3 of 3 · Request received":matched?"2 of 3 · Accept your nomination":"1 of 3 · Find your nomination";
+ nominationLookupForm.hidden=!enabled||matched;
+ $("nomination-lookup-restart").hidden=!matched||connected;
+ nominationConnectionForm.hidden=!matched||!signed||!currentUser?.emailVerified||connected;
  $("nomination-lookup-dashboard").hidden=!connected;
 }
+$("nomination-lookup-restart").addEventListener("click",()=>{
+ nominationLookupName="";nominationConnectionUid=null;nominationLookupResult.hidden=true;
+ nominationConnectionForm.reset();nominationInlineAuth.reset();refreshNominationLookup();
+ nominationLookupForm.elements.studentName.focus();
+});
+nominationInlineAuth.addEventListener("submit",async e=>{
+ e.preventDefault();
+ if(nominationAuthBusy||!nominationLookupName)return;
+ const data=new FormData(nominationInlineAuth),mode=e.submitter?.value||"signin";
+ nominationAuthBusy=true;
+ const buttons=qsa("button",nominationInlineAuth);buttons.forEach(b=>b.disabled=true);
+ try{
+  const email=String(data.get("email")).trim(),password=String(data.get("password"));
+  if(mode==="create"){
+   const cred=await createUserWithEmailAndPassword(auth,email,password);
+   try{nominationLookupResult.textContent=await requestVerification(cred.user);}
+   catch(err){nominationLookupResult.textContent="Account created. Use the resend button below to verify your email.";}
+  }else{
+   await signInWithEmailAndPassword(auth,email,password);
+   nominationLookupResult.textContent="Continue below to accept your nomination.";
+  }
+  nominationInlineAuth.reset();
+ }catch(err){nominationLookupResult.textContent=readable(err);}
+ finally{nominationAuthBusy=false;buttons.forEach(b=>b.disabled=false);refreshNominationLookup();}
+});
+$("nomination-resend").addEventListener("click",async e=>{
+ const button=e.currentTarget;button.disabled=true;
+ try{nominationLookupResult.textContent=await requestVerification(auth.currentUser);}
+ catch(err){nominationLookupResult.textContent=readable(err);}
+ finally{button.disabled=false;}
+});
+$("nomination-verified").addEventListener("click",async e=>{
+ const button=e.currentTarget;button.disabled=true;
+ try{await verifiedEmail();nominationLookupResult.textContent="Email verified. Confirm your school and grade below.";}
+ catch(err){nominationLookupResult.textContent=readable(err);}
+ finally{button.disabled=false;refreshNominationLookup();}
+});
 nominationLookupForm.addEventListener("input",()=>{
  nominationLookupName="";nominationConnectionUid=null;nominationLookupResult.hidden=true;refreshNominationLookup();
 });
@@ -909,7 +961,7 @@ nominationLookupForm.addEventListener("submit",async e=>{
   if(nominationLookupForm.elements.studentName.value.trim()!==name)return;
   if(found)nominationLookupName=name;
   nominationLookupResult.textContent=found
-   ?"A nomination was found. Use the options below to request a connection to your Beacon account."
+   ?"A nomination was found! Continue below to accept it and securely connect your student account."
    :"No active nomination matched that name. Check the spelling or contact Beacon for help.";
  }catch(error){nominationLookupResult.textContent=readable(error);}
  finally{button.disabled=false;refreshNominationLookup();}
@@ -927,7 +979,10 @@ nominationConnectionForm.addEventListener("submit",async e=>{
   if(auth.currentUser?.uid!==uid||nominationLookupName!==name)return;
   nominationConnectionUid=uid;
   nominationLookupResult.textContent=linked?"Your nomination is available in My Dashboard."
-   :"Your request is in Processing. The committee will confirm your account before your nomination appears in My Dashboard.";
+   :"Your request has been received. The committee will confirm your identity before your nomination appears in My Dashboard.";
+  nominationConnectionForm.reset();
+  notify(linked?"Your nomination is connected.":"Your nomination claim is awaiting confirmation.");
+  location.hash="#dashboard";
  }catch(error){nominationLookupResult.textContent=readable(error);}
  finally{button.disabled=false;refreshNominationLookup();}
 });
