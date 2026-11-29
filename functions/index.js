@@ -415,6 +415,7 @@ async function findNominations(name){
 }
 exports.findNominationByName=onCall(opts,async r=>{
  if(!r.auth?.uid)throw new HttpsError("unauthenticated","Open Beacon again to check for a nomination.");
+ requireWindow(await intakeRef.get(),"claim");
  const name=str(r.data?.studentName,120);
  if(name.length<3)err("Enter your full name.");
  const hour=Math.floor(Date.now()/3600000),quotas=db.collection("submissionQuotas");
@@ -1115,7 +1116,8 @@ async function claimEntryKey(r){
  const key=keyRef(token),email=mail(r.auth.token.email);
  if(!email)throw new HttpsError("failed-precondition","Use a verified email account.");
  return db.runTransaction(async tx=>{
-  const ticket=await tx.get(key);
+  const [ticket,program]=await Promise.all([tx.get(key),tx.get(intakeRef)]);
+  requireWindow(program,"claim");
   const invalid=()=>new HttpsError("not-found","This Entry Key is invalid, expired, or already used.");
   if(!ticket.exists||ticket.get("expiresAt").toMillis()<Date.now())throw invalid();
   const entry=db.collection("entries").doc(ticket.get("entryId"));
