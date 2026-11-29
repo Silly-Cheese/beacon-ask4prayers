@@ -419,7 +419,7 @@
 </section>
 <section id="dashboard-view" class="view-page wrap workspace-view" hidden>
  <a href="#home" class="back-link">← Beacon Scholars</a>
- <header class="workspace-heading"><h1>My dashboard</h1><p>Resume a draft or check your submitted entries.</p></header>
+ <header class="workspace-heading"><h1>My dashboard</h1><p>Manage your candidacy, complete remaining requirements, and check your recognition status.</p></header>
  <div id="dashboard-content" class="workspace-stack"></div>
 </section>
 <section id="scholar-view" class="view-page wrap workspace-view" hidden>
@@ -430,24 +430,39 @@
 <section id="verify-view" class="view-page wrap workspace-view narrow" hidden><a href="#home" class="back-link">← Home</a><div class="section-kicker">OFFICIAL VERIFICATION</div><h1>Verify a Beacon <em>Scholar.</em></h1><div class="account-card"><p>Check whether a Scholar ID represents an approved Beacon Scholars recognition. Scholar names remain private unless their own publicity permissions allow display.</p><form id="verify-form"><label>Beacon Scholar ID <input name="publicId" maxlength="50" required placeholder="BCN-2027-XXXXXXXX"></label><button type="submit" class="btn btn-gold">Check recognition</button></form><div id="verification-result" aria-live="polite"></div></div></section>
 <section id="find-nomination-view" class="view-page wrap workspace-view" hidden>
  <a href="#home" class="back-link">← Beacon Scholars</a>
- <header class="workspace-heading"><div class="section-kicker">NOMINATION DISCOVERY</div><h1>Have you been <em>nominated?</em></h1><p>Enter your full name to check for a Beacon nomination. If one is found, you can create or sign in to your own Beacon account. A committee member confirms the connection before you can view the nomination.</p></header>
+ <header class="workspace-heading"><div class="section-kicker">NOMINATION DISCOVERY</div><h1>Have you been <em>nominated?</em></h1><p>Your light has been noticed. Find your nomination, accept it securely, and complete any remaining requirements from your dashboard.</p></header>
  <div class="workspace-card">
-  <p id="nomination-lookup-unavailable">Name lookup is currently unavailable. <a href="#claim">Use an Entry Key from an earlier letter</a>.</p>
+  <div class="section-kicker" id="nomination-lookup-step" aria-live="polite">1 of 3 · Find your nomination</div>
+   <p id="nomination-lookup-unavailable">Name lookup is currently unavailable. <a href="#claim">Use an Entry Key from an earlier letter</a>.</p>
   <form id="nomination-lookup-form" class="entry-form" hidden>
    <label>First and last name <input name="studentName" autocomplete="name" minlength="3" maxlength="120" placeholder="First and last name" required></label>
    <button type="submit" class="btn btn-gold">Check for a nomination</button>
   </form>
   <p id="nomination-lookup-result" role="status" hidden></p>
-  <div id="nomination-lookup-account" class="workspace-actions" hidden><a href="#account/find-nomination" class="btn btn-gold">Create an account or sign in</a></div>
+  <div id="nomination-lookup-account" hidden>
+    <h2>Accept your nomination</h2><p class="help">Create your student account or sign in if you already have one.</p>
+    <form id="nomination-inline-auth" class="entry-form">
+     <label>Email <input name="email" type="email" autocomplete="email" required></label>
+     <label>Password <input name="password" type="password" minlength="8" autocomplete="current-password" required></label>
+     <div class="workspace-actions"><button class="btn btn-gold" type="submit" value="create">Create account</button><button class="btn btn-outline" type="submit" value="signin">Sign in</button></div>
+     <a href="#account/find-nomination" class="text-link">Forgot your password?</a>
+    </form>
+   </div>
+   <div id="nomination-inline-verify" hidden>
+    <h2>Verify your email</h2><p class="help">Open the verification link in your inbox, then return here. This protects your student account.</p>
+    <div class="workspace-actions"><button id="nomination-verified" type="button" class="btn btn-gold">I've verified my email</button><button id="nomination-resend" type="button" class="btn btn-outline">Resend email</button></div>
+   </div>
   <form id="nomination-connection-form" class="entry-form" hidden>
    <p class="help">Tell the committee your school and grade so they can confirm they’re connecting the right student.</p>
    <div class="field-grid">
     <label>School / learning program <input name="school" minlength="2" maxlength="160" required></label>
     <label>Grade <select name="grade" required><option value="">Select</option><option>9</option><option>10</option><option>11</option><option>12</option></select></label>
    </div>
-   <button type="submit" class="btn btn-gold">Request connection</button>
+   <button type="submit" class="btn btn-gold">Accept nomination</button>
   </form>
-  <div id="nomination-lookup-dashboard" class="workspace-actions" hidden><a href="#dashboard" class="btn btn-outline">Open My Dashboard</a></div>
+  <button id="nomination-lookup-restart" type="button" class="link-button" hidden>Search for a different name</button>
+   <p class="help">Need help? <a href="mailto:pray@ask4prayers.com">pray@ask4prayers.com</a></p>
+   <div id="nomination-lookup-dashboard" class="workspace-actions" hidden><a href="#dashboard" class="btn btn-outline">Open My Dashboard</a></div>
  </div>
 </section>
 
