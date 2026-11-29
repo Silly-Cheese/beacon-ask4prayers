@@ -554,6 +554,7 @@ async function showDashboard(openEntryId=null){
  try{
   const [draft,submitted]=await Promise.all([call("getDraft"),call("getMyEntries")]);
   const entries=submitted.entries||[];
+  if(location.hash!=="#dashboard"||currentUser?.uid!==dashboardUid)return;
   root.replaceChildren();
   if(submitted.nominationConnection?.pending)
    root.append(workspaceCard("Nomination connection pending","The committee is checking your request for "+submitted.nominationConnection.studentName+". Once confirmed, your nomination will appear under Submitted entries."));
@@ -621,7 +622,7 @@ function nominationChecklist(entry,root){
  const f=entry.nominationFollowUp, closed=["selected","not_selected","merged","withdrawn"].includes(entry.status);
  const items=[
   ["Nomination connected","Completed",true],
-  ["Student account and email","Verified account",true],
+  ["Student account and email",currentUser?.emailVerified?"Verified account":"Verify your email",!!currentUser?.emailVerified],
   ["Follow-up details",f?.requested?"Submitted":f?.canSubmit?"Action required":"Check with Beacon",!!f?.requested],
   ...["Academic reference","Character reference"].map((label,i)=>[label,f?.references?.[i]||"Pending",f?.references?.[i]==="Verified"]),
   ...(f?.ageBand==="adult"||entry.guardianStatus==="not_required"?[]:[["Guardian consent",statusText(entry.guardianStatus||"pending"),entry.guardianStatus==="verified"]])
@@ -920,7 +921,7 @@ const nominationInlineAuth=$("nomination-inline-auth");
 const nominationVerify=$("nomination-inline-verify");
 function refreshNominationLookup(){
  const enabled=settings.nominationNameLookup===true&&settings.windows?.claim?.open!==false,signed=accountNeeded();
- $("nomination-lookup-unavailable").textContent=settings.windows?.claim?.open===false?"Nomination claiming is currently closed. Contact Beacon for assistance.":"Name lookup is currently unavailable. Contact Beacon for assistance.";
+ if(settings.windows?.claim?.open===false)$("nomination-lookup-unavailable").textContent="Nomination claiming is currently closed. Contact Beacon for assistance.";else $("nomination-lookup-unavailable").replaceChildren("Name lookup is currently unavailable. ",workspaceLink("Use an Entry Key from an earlier letter","#claim"));
  const matched=enabled&&!!nominationLookupName;
  const connected=matched&&!!nominationConnectionUid&&nominationConnectionUid===currentUser?.uid;
  $("nomination-lookup-unavailable").hidden=enabled;
