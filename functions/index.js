@@ -27,7 +27,9 @@ function intakeSettings(snapshot){
  const intakeManuallyOpen=intakeEnabled(snapshot);
  const parts=Object.fromEntries(centralDate.formatToParts(new Date()).map(({type,value})=>[type,value]));
  const deadlinePassed=!!intakeDeadline&&[parts.year,parts.month,parts.day].join("-")>intakeDeadline;
- return {cycle,intakeOpen:intakeManuallyOpen&&!deadlinePassed,intakeManuallyOpen,intakeDeadline,deadlinePassed,
+ const today=[parts.year,parts.month,parts.day].join("-");
+ const windows=Object.fromEntries(["claim","reference"].map(kind=>{const deadline=snapshot.get(kind+"Deadline")||null,manual=snapshot.get(kind+"ManuallyOpen")!==false;return [kind,{deadline,manual,open:manual&&(!deadline||today<=deadline)}];}));
+ return {cycle,intakeOpen:intakeManuallyOpen&&!deadlinePassed,intakeManuallyOpen,intakeDeadline,deadlinePassed,windows,
   honoraryOnly:true,brandedVerification:beaconMail.enabled(),nominationPostalDelivery:true,nominationDeliveryDeferral:true,nominationNameLookup:true};
 }
 async function requireOpenIntake(tx){
@@ -37,6 +39,7 @@ async function requireOpenIntake(tx){
    ?"The deadline for applications and nominations has passed."
    :"Applications and nominations are currently closed.",{intakeClosed:true});
 }
+function requireWindow(snapshot,kind){if(!intakeSettings(snapshot).windows[kind].open)throw new HttpsError("failed-precondition",kind==="claim"?"Nomination claiming is currently closed. Contact Beacon for assistance.":"Reference submissions are currently closed. Contact Beacon for assistance.");}
 const hash=v=>crypto.createHash("sha256").update(v).digest("hex");
 const SECRET=(v)=>crypto.randomBytes(32).toString("base64url");
 const str=(v,max=180)=>clean(v,max);
@@ -155,6 +158,12 @@ exports.getProgramSettings=onCall(opts,async()=>intakeSettings(await intakeRef.g
 exports.setIntakeStatus=onCall(opts,async r=>{
  owner(r);
  const {intakeOpen,intakeDeadline}=r.data||{};
+ const extra={};
+ for(const kind of ["claim","reference"]){
+  const key=kind+"Deadline",manual=kind+"ManuallyOpen",value=r.data?.[key],flag=r.data?.[manual];
+  if(value!==undefined){if(value!==null&&(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value+"T00:00:00Z"))||new Date(value+"T00:00:00Z").toISOString().slice(0,10)!==value))err("Enter a valid deadline date.");extra[key]=value;}
+  if(flag!==undefined){if(typeof flag!=="boolean")err("Choose open or closed.");extra[manual]=flag;}
+ }
  if(intakeOpen!==undefined&&typeof intakeOpen!=="boolean")err("Choose whether to open or close applications and nominations.");
  if(intakeDeadline!==undefined&&intakeDeadline!==null){
   if(typeof intakeDeadline!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(intakeDeadline)||intakeDeadline.slice(0,4)<"2000")
@@ -162,10 +171,10 @@ exports.setIntakeStatus=onCall(opts,async r=>{
   const date=new Date(intakeDeadline+"T00:00:00Z");
   if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==intakeDeadline)err("Enter a valid deadline date.");
  }
- if(intakeOpen===undefined&&intakeDeadline===undefined)err("Choose an intake setting to update.");
+ if(intakeOpen===undefined&&intakeDeadline===undefined&&!Object.keys(extra).length)err("Choose an intake setting to update.");
  await db.runTransaction(async tx=>{
   const settings=await tx.get(intakeRef);
-  const changes={};
+  const changes={...extra};
   if(intakeOpen!==undefined&&settings.get("intakeOpen")!==intakeOpen)changes.intakeOpen=intakeOpen;
   if(intakeDeadline!==undefined&&(settings.get("intakeDeadline")||null)!==intakeDeadline)changes.intakeDeadline=intakeDeadline;
   if(!Object.keys(changes).length)return;
@@ -434,7 +443,8 @@ exports.requestNominationConnection=onCall(opts,async r=>{
   throw new HttpsError("failed-precondition","Beacon could not accept a new connection for this name. Check My Dashboard or contact Beacon for help.");
  const ref=nominationRequestRef(r.auth.uid),nameKey=nominationNameKey(name);
  await db.runTransaction(async tx=>{
-  const prior=await tx.get(ref);
+  const [prior,program]=await Promise.all([tx.get(ref),tx.get(intakeRef)]);
+  requireWindow(program,"claim");
   if(prior.get("approvedAt")){
    if(prior.get("nameKey")!==nameKey)throw new HttpsError("failed-precondition","This account is already connected to a student record. Contact Beacon to correct it.");
    return;
@@ -875,7 +885,8 @@ exports.respondInvitation=onCall(opts,async r=>{
   if(answers.some(x=>x.length<15))err("Complete all five reference questions.");
   const target=entryRef.collection("references").doc(String(i.slot));
   await db.runTransaction(async tx=>{
-   const [fresh,entry,prior]=await Promise.all([tx.get(ref),tx.get(entryRef),tx.get(target)]);
+   const [fresh,entry,prior,program]=await Promise.all([tx.get(ref),tx.get(entryRef),tx.get(target),tx.get(intakeRef)]);
+   requireWindow(program,"reference");
    if(fresh.get("status")!=="pending"||fresh.get("expiresAt").toMillis()<Date.now()||
       !entry.exists||entryClosed(entry.get("status"))||prior.get("verified")===true||
       entry.get("references")?.[i.slot]?.email!==i.recipientEmail)
@@ -1204,7 +1215,8 @@ exports.claimNomination=onCall(opts,async r=>{
   throw new HttpsError("permission-denied","Sign in using the email address invited by Beacon.");
  const entry=db.collection("entries").doc(s.get("entryId"));
  await db.runTransaction(async tx=>{
-  const [fresh,e]=await Promise.all([tx.get(invite),tx.get(entry)]);
+  const [fresh,e,program]=await Promise.all([tx.get(invite),tx.get(entry),tx.get(intakeRef)]);
+  requireWindow(program,"claim");
   if(fresh.get("status")!=="pending"||!e.exists||["merged","withdrawn"].includes(e.get("status")))throw new HttpsError("failed-precondition","Claim unavailable.");
   if(e.get("applicantUid")&&e.get("applicantUid")!==r.auth.uid)throw new HttpsError("already-exists","Record belongs to another account.");
   tx.update(entry,{applicantUid:r.auth.uid,applicantEmail:r.auth.token.email.toLowerCase(),lastUpdatedAt:stamp()});
