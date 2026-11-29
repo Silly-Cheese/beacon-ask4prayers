@@ -543,6 +543,7 @@ function workspaceFacts(facts){
 }
 async function showDashboard(openEntryId=null){
  const root=$("dashboard-content");root.replaceChildren();
+ const dashboardUid=currentUser?.uid;
  const findLink=settings.nominationNameLookup?"#find-nomination":"#claim";
  if(!accountNeeded()){
   const gate=workspaceCard("Sign in to continue","Your drafts and submitted entries are linked to your Beacon account.");
@@ -563,10 +564,10 @@ async function showDashboard(openEntryId=null){
   const currentEntry=entries.find(entry=>entry.cycle===settings.cycle);
    if(currentEntry?.type==="nomination"){
     const {entry}=await call("getMyEntry",{entryId:currentEntry.entryId});
-    if(location.hash!=="#dashboard"||!accountNeeded())return;
+    if(location.hash!=="#dashboard"||currentUser?.uid!==dashboardUid)return;
     const next=workspaceCard("Your Beacon nomination","Your nomination is your official entry. Complete the remaining requirements from your dashboard.");
     next.append(workspaceFacts([["Nomination","Connected"],["References",statusText(entry.referenceStatus)],["Guardian permission",statusText(entry.guardianStatus)]]));
-    if(entry.nominationFollowUp)next.append(nominationFollowUpPanel(entry,root));
+    const open=el("button","Complete remaining requirements","btn btn-gold");open.type="button";open.onclick=()=>showEntryDetails(root,entry);next.append(open);
     root.prepend(next);
    }
   if(!currentEntry&&!submitted.nominationConnection?.pending){
