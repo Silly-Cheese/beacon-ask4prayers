@@ -566,8 +566,8 @@ async function showDashboard(openEntryId=null){
     const {entry}=await call("getMyEntry",{entryId:currentEntry.entryId});
     if(location.hash!=="#dashboard"||currentUser?.uid!==dashboardUid)return;
     const next=workspaceCard("Your Beacon nomination","Your nomination is your official entry. Complete the remaining requirements from your dashboard.");
-    next.append(workspaceFacts([["Nomination","Connected"],["References",statusText(entry.referenceStatus)],["Guardian permission",statusText(entry.guardianStatus)]]));
-    const open=el("button","Complete remaining requirements","btn btn-gold");open.type="button";open.onclick=()=>showEntryDetails(root,entry);next.append(open);
+    next.append(nominationChecklist(entry,root));
+    const refresh=el("button","Refresh progress","btn btn-outline");refresh.type="button";refresh.onclick=()=>showDashboard();next.append(refresh);
     root.prepend(next);
    }
   if(!currentEntry&&!submitted.nominationConnection?.pending){
@@ -617,6 +617,28 @@ function showEntryDetails(root,entry){
  root.append(panel);panel.scrollIntoView({behavior:"smooth",block:"nearest"});
 }
 
+function nominationChecklist(entry,root){
+ const f=entry.nominationFollowUp, closed=["selected","not_selected","merged","withdrawn"].includes(entry.status);
+ const items=[
+  ["Nomination connected","Completed",true],
+  ["Student account and email","Verified account",true],
+  ["Follow-up details",f?.requested?"Submitted":f?.canSubmit?"Action required":"Check with Beacon",!!f?.requested],
+  ...["Academic reference","Character reference"].map((label,i)=>[label,f?.references?.[i]||"Pending",f?.references?.[i]==="Verified"]),
+  ...(f?.ageBand==="adult"||entry.guardianStatus==="not_required"?[]:[["Guardian consent",statusText(entry.guardianStatus||"pending"),entry.guardianStatus==="verified"]])
+ ];
+ const section=el("section",undefined,"workspace-subsection");
+ const done=items.filter(i=>i[2]).length;
+ section.append(el("h3","Your completion checklist"),el("p",done+" of "+items.length+" requirements completed","help"));
+ const progress=el("progress");progress.max=items.length;progress.value=done;progress.setAttribute("aria-label","Nomination completion");progress.style.width="100%";section.append(progress);
+ const list=el("ul");list.style.listStyle="none";list.style.padding="0";
+ for(const [label,status,complete] of items){const li=el("li");li.style.padding=".65rem 0";li.append(el("strong",(complete?"✓ ":"○ ")+label),el("p",status,"help"));list.append(li);}
+ section.append(list);
+ const window=settings.windows?.reference;
+ if(window?.deadline)section.append(el("p","Reference deadline: "+intakeDateLabel(window.deadline)+" at 11:59 p.m. Central Time.","help"));
+ if(window?.open===false)section.append(el("p","Reference submissions are closed. Contact Beacon if you need assistance.","help"));
+ const open=el("button",!closed&&f?.canSubmit?"Complete follow-up":"View nomination details","btn btn-gold");open.type="button";open.onclick=()=>showEntryDetails(root,entry);section.append(open);
+ return section;
+}
 function nominationFollowUpPanel(entry,root){
  const followUp=entry.nominationFollowUp;
  const panel=el("section",undefined,"workspace-subsection");
@@ -897,7 +919,8 @@ let nominationAuthBusy=false;
 const nominationInlineAuth=$("nomination-inline-auth");
 const nominationVerify=$("nomination-inline-verify");
 function refreshNominationLookup(){
- const enabled=settings.nominationNameLookup===true,signed=accountNeeded();
+ const enabled=settings.nominationNameLookup===true&&settings.windows?.claim?.open!==false,signed=accountNeeded();
+ $("nomination-lookup-unavailable").textContent=settings.windows?.claim?.open===false?"Nomination claiming is currently closed. Contact Beacon for assistance.":"Name lookup is currently unavailable. Contact Beacon for assistance.";
  const matched=enabled&&!!nominationLookupName;
  const connected=matched&&!!nominationConnectionUid&&nominationConnectionUid===currentUser?.uid;
  $("nomination-lookup-unavailable").hidden=enabled;
@@ -990,6 +1013,7 @@ nominationConnectionForm.addEventListener("submit",async e=>{
 async function loadClaim(){
  const info=$("claim-info"),form=$("claim-form"),token=inviteToken;
  const signed=accountNeeded(),keyInput=form.elements.entryKey;
+ if(settings.windows?.claim?.open===false){info.textContent="Nomination claiming is currently closed. Contact Beacon for assistance.";form.hidden=true;$("claim-account-link").hidden=true;return;}
  $("claim-error").hidden=true;
  $("claim-account-link").hidden=signed;
  form.hidden=!signed;
@@ -1072,8 +1096,22 @@ function renderIntakeControls(program){
  const clear=el("button","Remove deadline","btn btn-outline");clear.type="button";
  actions.append(save,clear);form.append(field,actions);
  const deadline=el("p",undefined,"help");
+ const extraControls=el("div",undefined,"workspace-stack");
  if(deadlineAvailable)panel.append(form,deadline,el("p","Applications and nominations share this date. You can close intake early with the manual switch. Follow-up on submitted entries stays available.","help"));
  const render=()=>{
+  extraControls.replaceChildren();
+  for(const [kind,label] of [["claim","Nomination claiming"],["reference","Reference submissions"]]){
+   const window=program.windows?.[kind];if(!window)continue;
+   const card=workspaceCard(label,window.open?"Open":"Closed");
+   const f=el("form",undefined,"entry-form"),date=el("input");date.type="date";date.required=true;date.value=window.deadline||"";
+   const l=el("label","Deadline (Central Time)");l.append(date);
+   const save=el("button","Save deadline","btn btn-gold");save.type="submit";
+   const clear=el("button","Remove deadline","btn btn-outline");clear.type="button";
+   const toggle=el("button",window.manual?"Close manually":"Open manually","btn btn-outline");toggle.type="button";
+   f.append(l,save,clear,toggle);card.append(f);extraControls.append(card);
+   const submit=async data=>{for(const b of [save,clear,toggle])b.disabled=true;try{await saveSettings(data);}finally{for(const b of [save,clear,toggle])b.disabled=false;}};
+   f.onsubmit=e=>{e.preventDefault();submit({[kind+"Deadline"]:date.value});};clear.onclick=()=>submit({[kind+"Deadline"]:null});toggle.onclick=()=>submit({[kind+"ManuallyOpen"]:!window.manual});
+  }
   const manuallyOpen=program.intakeManuallyOpen??program.intakeOpen;
   status.textContent=program.intakeOpen?"Open for the Class of "+program.cycle+".":program.deadlinePassed?"Closed. The intake deadline has passed.":"Manually closed for the Class of "+program.cycle+".";
   toggle.textContent=manuallyOpen?"Close intake manually":"Open intake manually";
@@ -1095,7 +1133,7 @@ function renderIntakeControls(program){
  toggle.onclick=()=>saveSettings({intakeOpen:!(program.intakeManuallyOpen??program.intakeOpen)});
  form.onsubmit=e=>{e.preventDefault();saveSettings({intakeDeadline:input.value});};
  clear.onclick=()=>saveSettings({intakeDeadline:null});
- render();
+ panel.append(extraControls);render();
  return panel;
 }
 
