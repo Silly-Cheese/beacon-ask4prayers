@@ -765,7 +765,7 @@ function nominationLetter(record,entryKey,includeFollowUp){
   "Someone in your community had the opportunity to put a student forward for Beacon Scholars, and they thought of you. They took the time to tell us that your character, your promise, and the way you show up for others deserve to be recognized. That is a meaningful accomplishment. I hope you take a moment to be proud of it.",
   "Often, the choices that leave the deepest impression happen in ordinary moments. You keep a commitment when it would be easier to let it go. You make room for someone who feels left out. You keep learning and growing through a difficult season. Those choices can matter to people long before you realize anyone has noticed them.",
   "Your nomination means that someone noticed enough to put your name forward. There is real honor in being thought of that way. I hope this letter gives you something you can return to on a difficult day: someone saw good in you and believed it was worth telling us about.",
-  "Thank you for the ways you are already making a difference. I am glad that we have the opportunity to celebrate your nomination."
+  "Thank you for the ways you are already making a difference. Whether or not you are ultimately selected, this nomination is a reminder that your life and the good you do matter. I am glad we have the opportunity to celebrate you."+(includeFollowUp?" When you are ready, the enclosed instructions will guide you through your next steps.":"")
  ],"With warm congratulations,",footer);
  letter.classList.add("nomination-page");
  letter.lastElementChild.replaceWith(el("footer",footer+" · beacon.ask4prayers.com · 1 / "+pageCount,"nomination-page-footer"));
@@ -784,19 +784,20 @@ function nominationLetter(record,entryKey,includeFollowUp){
  if(!includeFollowUp)return packet;
 
  const next=addPage("Continue your nomination",3);
- next.before(el("p","Your nomination is already your official entry. If you would like to continue, follow the steps below."));
+ next.before(el("p","Your nomination is already your official entry; you do not need to submit a separate application. We would love for you to continue. Follow these steps to connect with Beacon and complete any remaining requirements."));
  const steps=el("ol",undefined,"nomination-letter-steps");
  const instructions=[
   ...(record.nominationLetter?.nameLookup?[
-   "Visit beacon.ask4prayers.com/#find-nomination and enter your name as it appears on this letter.",
-   "Sign in or create your Beacon account with your own email and password. Verify your email and request a connection. The committee will confirm the connection before your nomination appears in My Dashboard."
+   "Find your nomination: Visit beacon.ask4prayers.com/#find-nomination. Enter your first and last name as shown on this letter and select Check for a nomination. No Entry Key is needed.",
+   "Accept your nomination: Create an account using your own email and password, or sign in. Verify your email using the link in your inbox, return to Beacon, and select I’ve verified my email. Enter your school or learning program and grade, then select Accept nomination.",
+   "Check My Dashboard: If your nomination is not immediately connected, the committee will review your request to confirm your identity. Check your dashboard for updates; once approved, your nomination will appear there."
   ]:[
    entryKey?"Visit beacon.ask4prayers.com/#claim. Sign in or create a student account and verify your email.":"Sign in to Beacon and open My Dashboard.",
    entryKey?"Enter the private Entry Key below to connect the nomination to your account.":"Open the nomination already linked to your account."
   ]),
-  "In My Dashboard, open your nomination and add one academic reference and one character reference. Skip any reference already received.",
-  "If you’re under 18, enter your parent or guardian’s name and email to request a consent form. They complete that form separately.",
-  "Submit your follow-up and check My Dashboard for updates."
+  "Complete your follow-up: In My Dashboard, open your nomination and provide any outstanding academic and character references. Follow the requirements and deadlines shown for your record.",
+  "If you are under 18, provide your parent or guardian’s name and email if consent is still required. They will complete their consent form separately.",
+  "Submit your follow-up and return to My Dashboard for updates."
  ];
  instructions.forEach(instruction=>steps.append(el("li",instruction)));
  next.before(steps);
@@ -808,7 +809,7 @@ function nominationLetter(record,entryKey,includeFollowUp){
  }
  next.before(
   el("h3","What happens next"),
-  el("p","Beacon confirms eligibility and follows up with your references. For students under 18, the team also verifies parent or guardian consent. The selection decision follows that review.")
+  el("p","Beacon reviews your eligibility, any required references, and parent or guardian consent where applicable. A pending connection is not a rejection. If you cannot find or connect your nomination, or need help with a requirement, email pray@ask4prayers.com. We are glad to help." )
  );
  return packet;
 }
