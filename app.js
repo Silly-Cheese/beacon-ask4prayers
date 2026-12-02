@@ -1701,7 +1701,7 @@ function renderAccountProcessing(entry){
  }
  if(entry.canManage&&entry.type==="nomination"){
   const lookup=el("div",undefined,"workspace-subsection");
-  lookup.append(el("h3","Manually link a student account"),el("p","Look up an existing verified Beacon account by exact email. Independently confirm the identity before connecting it.","help"));
+  lookup.append(el("h3","Manually link a student account"),el("p","Look up an existing Beacon account by exact email. Independently confirm the identity before connecting it. Administrators may explicitly override missing email verification.","help"));
   const label=el("label","Student email address"),email=el("input");email.type="email";label.append(email);
   const search=el("button","Look up account","btn btn-outline");search.type="button";
   const result=el("div");email.oninput=()=>result.replaceChildren();
@@ -1710,9 +1710,12 @@ function renderAccountProcessing(entry){
    try{
     const address=email.value.trim();const found=await call("lookupNominationAccount",{email:address});
     if(email.value.trim()!==address)return;
-    result.append(workspaceFacts([["Verified account",found.email],["Display name",found.displayName||"Not provided"]]));
-    const link=el("button","Link verified account","btn btn-gold");link.type="button";
-    link.onclick=()=>{if(!method.value||notes.value.trim().length<12){notify("Complete the independent identity check first.");return;}if(confirm("Link this verified account to the nomination?"))action("manuallyLinkNomination",{entryId:entry.entryId,email:found.email,uid:found.uid,verificationMethod:method.value,verificationNotes:notes.value},entry.entryId);};
+    result.append(workspaceFacts([["Account email",found.email],["Email verification",found.emailVerified?"Verified":"Not verified"],["Display name",found.displayName||"Not provided"]]));
+    const override=el("input");override.type="checkbox";
+    const {field:reasonField,input:reason}=reviewField("Reason for overriding email verification","Explain why you can independently establish account ownership (at least 12 characters)",3,600);
+    if(!found.emailVerified){const label=el("label");label.append(override,document.createTextNode(" Override the email verification requirement for this nomination"));result.append(el("p","This email has not been verified. Only override if you independently established the student owns this account. This does not verify the email in Firebase.","callout"),label,reasonField);}
+    const link=el("button",found.emailVerified?"Link verified account":"Override and link account","btn btn-gold");link.type="button";
+    link.onclick=()=>{if(!method.value||notes.value.trim().length<12){notify("Complete the independent identity check first.");return;}if(!found.emailVerified&&(!override.checked||reason.value.trim().length<12)){notify("Confirm the override and provide a reason of at least 12 characters.");return;}if(confirm(found.emailVerified?"Link this verified account to the nomination?":"Override email verification and grant this account access to the nomination?"))action("manuallyLinkNomination",{entryId:entry.entryId,email:found.email,uid:found.uid,verificationMethod:method.value,verificationNotes:notes.value,overrideEmailVerification:!found.emailVerified&&override.checked,overrideReason:reason.value},entry.entryId);};
     result.append(link);
    }catch(e){result.append(el("p",readable(e),"help"));}finally{search.disabled=false;}
   };
