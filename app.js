@@ -615,6 +615,10 @@ function showEntryDetails(root,entry){
   panel.append(honor);
  }
  if(entry.status==="selected")panel.append(workspaceLink("Open Scholar Passport","#scholar","btn-gold"));
+ for(const [slot,label] of ["Academic reference","Character reference"].entries()){
+  if(entry.referenceWaivers?.[slot])panel.append(infoRow(label,"Waived"));
+  else if(entry.referenceExtensions?.[slot])panel.append(infoRow(label+" deadline",intakeDateLabel(entry.referenceExtensions[slot])+" · Central Time"));
+ }
  if(entry.nominationFollowUp)panel.append(nominationFollowUpPanel(entry,root));
  root.append(panel);panel.scrollIntoView({behavior:"smooth",block:"nearest"});
 }
