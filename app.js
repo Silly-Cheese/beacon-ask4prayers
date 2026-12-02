@@ -556,6 +556,7 @@ async function showDashboard(openEntryId=null){
   const entries=submitted.entries||[];
   if(location.hash!=="#dashboard"||currentUser?.uid!==dashboardUid)return;
   root.replaceChildren();
+  if(submitted.nominationConnection?.denied)root.append(workspaceCard("Nomination connection not approved","Your connection request was not approved. This does not reject your nomination. Contact Beacon for help or submit a corrected request."));
   if(submitted.nominationConnection?.pending)
    root.append(workspaceCard("Nomination connection pending","The committee is checking your request for "+submitted.nominationConnection.studentName+". Once confirmed, your nomination will appear under Submitted entries."));
   const claimCard=workspaceCard("Looking for a nomination?",settings.nominationNameLookup
@@ -624,7 +625,7 @@ function nominationChecklist(entry,root){
   ["Nomination connected","Completed",true],
   ["Student account and email",currentUser?.emailVerified?"Verified account":"Verify your email",!!currentUser?.emailVerified],
   ["Follow-up details",f?.requested?"Submitted":f?.canSubmit?"Action required":"Check with Beacon",!!f?.requested],
-  ...["Academic reference","Character reference"].map((label,i)=>[label,f?.references?.[i]||"Pending",f?.references?.[i]==="Verified"]),
+  ...["Academic reference","Character reference"].map((label,i)=>[label,f?.references?.[i]||"Pending",["Verified","Waived"].includes(f?.references?.[i])]),
   ...(f?.ageBand==="adult"||entry.guardianStatus==="not_required"?[]:[["Guardian consent",statusText(entry.guardianStatus||"pending"),entry.guardianStatus==="verified"]])
  ];
  const section=el("section",undefined,"workspace-subsection");
@@ -636,6 +637,7 @@ function nominationChecklist(entry,root){
  section.append(list);
  const window=settings.windows?.reference;
  if(window?.deadline)section.append(el("p","Reference deadline: "+intakeDateLabel(window.deadline)+" at 11:59 p.m. Central Time.","help"));
+ for(const [slot,date] of Object.entries(entry.referenceExtensions||{}))section.append(el("p",(["Academic","Character"][Number(slot)]||"Reference")+" extension: "+intakeDateLabel(date)+" at 11:59 p.m. Central Time.","help"));
  if(window?.open===false)section.append(el("p","Reference submissions are closed. Contact Beacon if you need assistance.","help"));
  const open=el("button",!closed&&f?.canSubmit?"Complete follow-up":"View nomination details","btn btn-gold");open.type="button";open.onclick=()=>showEntryDetails(root,entry);section.append(open);
  return section;
@@ -1534,7 +1536,7 @@ function reviewField(label,placeholder,rows,maxLength,value=""){
 const requirementLabels={
  follow_up:"Student nomination follow-up",
  eligibility:"Verified eligibility",
- references:"Two verified references",
+ references:"Both references verified or waived",
  consent:"Verified guardian consent"
 };
 function recommendationText(value){
@@ -1669,8 +1671,13 @@ function renderAccountProcessing(entry){
    const card=el("div",undefined,"workspace-subsection account-match-card");
    card.append(el("strong",candidate.studentName),workspaceFacts([
     ["School entered",candidate.school||"Not supplied"],
-    ["Grade entered",candidate.grade||"Not supplied"]
+    ["Grade entered",candidate.grade||"Not supplied"],["Account email",candidate.accountEmail||"Restricted"]
    ]),button("Approve this account request","link",{requestId:candidate.requestId}));
+   if(entry.canManage){
+    const deny=el("button","Deny connection request","btn btn-outline");deny.type="button";
+    deny.onclick=()=>{const reason=prompt("Reason for denying this account connection (at least 8 characters):");if(reason?.trim().length>=8&&confirm("Deny the connection only? The nomination remains active."))action("denyNominationConnection",{entryId:entry.entryId,requestId:candidate.requestId,reason},entry.entryId);};
+    card.append(deny);
+   }
    panel.append(card);
   }
  }
@@ -1687,6 +1694,25 @@ function renderAccountProcessing(entry){
     ]),button("Link this existing account","link_existing",{sourceEntryId:candidate.sourceEntryId}));
    panel.append(card);
   }
+ }
+ if(entry.canManage&&entry.type==="nomination"){
+  const lookup=el("div",undefined,"workspace-subsection");
+  lookup.append(el("h3","Manually link a student account"),el("p","Look up an existing verified Beacon account by exact email. Independently confirm the identity before connecting it.","help"));
+  const label=el("label","Student email address"),email=el("input");email.type="email";label.append(email);
+  const search=el("button","Look up account","btn btn-outline");search.type="button";
+  const result=el("div");email.oninput=()=>result.replaceChildren();
+  search.onclick=async()=>{
+   search.disabled=true;result.replaceChildren();
+   try{
+    const address=email.value.trim();const found=await call("lookupNominationAccount",{email:address});
+    if(email.value.trim()!==address)return;
+    result.append(workspaceFacts([["Verified account",found.email],["Display name",found.displayName||"Not provided"]]));
+    const link=el("button","Link verified account","btn btn-gold");link.type="button";
+    link.onclick=()=>{if(!method.value||notes.value.trim().length<12){notify("Complete the independent identity check first.");return;}if(confirm("Link this verified account to the nomination?"))action("manuallyLinkNomination",{entryId:entry.entryId,email:found.email,uid:found.uid,verificationMethod:method.value,verificationNotes:notes.value},entry.entryId);};
+    result.append(link);
+   }catch(e){result.append(el("p",readable(e),"help"));}finally{search.disabled=false;}
+  };
+  lookup.append(label,search,result);panel.append(lookup);
  }
  if(!requests.length&&!existing.length)panel.append(
   el("p","No matching account request or existing student application is on file yet. The student can visit Check for a nomination, search by name, and sign in or create their own account.","help"),
@@ -1797,13 +1823,26 @@ async function openReview(entryId,section="overview"){
    const response=(d.references||[]).find(item=>Number(item.slot??item.id)===slot);
    const contact=d.referenceSuggestions?.[slot];
    const card=el("details",undefined,"workspace-subsection committee-reference");
-   const state=response?.verified?"Verified":response?"Response received":"Awaiting response";
+   const isWaived=!!d.referenceWaivers?.[slot],extension=d.referenceExtensions?.[slot];
+   const state=isWaived?"Waived":response?.verified?"Verified":response?"Response received":"Awaiting response";
    card.append(el("summary",label+" · "+state));
    if(contact?.name||contact?.email)card.append(infoRow("Contact",[contact.name,contact.email].filter(Boolean).join(" · ")));
    if(response?.fullName)card.append(infoRow("Responded as",response.fullName));
    for(const [i,answer] of (response?.answers||[]).entries())card.append(el("p",prompts[i],"help"),el("p",answer));
    if(!response)card.append(el("p","No response is on file.","help"));
+   if(extension)card.append(infoRow("Extended deadline",intakeDateLabel(extension)));
+   if(isWaived)card.append(el("p","This requirement has been waived by an administrator.","help"));
    if(d.canManage&&!closed){
+    const exceptions=el("div",undefined,"workspace-subsection");
+    exceptions.append(el("h4","Reference exceptions"),infoRow("Deadline",extension?intakeDateLabel(extension)+" (extended)":intakeDateLabel(settings.windows?.reference?.deadline)||"Program deadline"));
+    const {field:reasonField,input:exceptionReason}=reviewField("Reason for exception","Enter at least 8 characters",2,600);
+    exceptions.append(reasonField);
+    const exceptionButton=(label,mode,deadline)=>{const btn=el("button",label,"btn btn-outline");btn.type="button";btn.onclick=()=>{if(exceptionReason.value.trim().length<8){notify("Enter a reason of at least 8 characters.");return;}if(mode==="extend"&&!deadline?.value){notify("Choose a new deadline.");return;}if(confirm(label+"?"))action("setReferenceException",{entryId,slot,mode,reason:exceptionReason.value,deadline:deadline?.value},entryId);};return btn;};
+    if(isWaived)exceptions.append(exceptionButton("Reinstate reference","reinstate"));
+    else if(!response?.verified){const dateLabel=el("label","Extended deadline (Central Time)"),date=el("input");date.type="date";date.value=extension||"";dateLabel.append(date);exceptions.append(dateLabel,exceptionButton("Grant or update extension","extend",date),exceptionButton("Waive reference","waive"));}
+    if(extension)exceptions.append(exceptionButton("Remove extension","remove_extension"));
+    card.append(exceptions);
+    if(isWaived){refs.append(card);continue;}
     if(response?.verified){
      const {field,input:reason}=reviewField("Reason for invalidation","Explain why this reference is being invalidated",2,600);
      const revoke=el("button","Invalidate "+label.toLowerCase(),"btn btn-outline");
