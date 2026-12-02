@@ -115,7 +115,7 @@ function validateFinal(d){
  if(d.ageBand==="minor"&&d.guardianEmail===d.applicantEmail)err("Use a separate email for your guardian.");
  // GPA is documented at eligibility screening; nominations may lack access to grades.
 }
-const safeSummary=(d,id)=>({entryId:id,studentName:d.studentName||"",type:d.type||"self",cycle:d.cycle||cycle,status:d.status||"draft",grade:d.grade||"",referenceStatus:d.referenceStatus||"pending",guardianStatus:d.guardianStatus||"pending",createdAt:d.createdAt?.toDate?.()?.toISOString?.()||null});
+const safeSummary=(d,id)=>({entryId:id,studentName:d.studentName||"",type:d.type||"self",cycle:d.cycle||cycle,status:d.status||"draft",grade:d.grade||"",referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus||"pending",guardianStatus:d.guardianStatus||"pending",createdAt:d.createdAt?.toDate?.()?.toISOString?.()||null});
 async function audit(action,entryId,uid,extra={}){await db.collection("auditLogs").add({action,entryId,actorUid:uid||null,at:stamp(),...extra});}
 exports.deliverBeaconMail=beaconMail.deliveryWorker(db,admin,origin);
 exports.sendBeaconVerification=onCall(opts,async r=>{
@@ -138,8 +138,8 @@ exports.sendBeaconVerification=onCall(opts,async r=>{
   return {mode:"queued"};
  });
 });
-function createPrivateInvitation(tx,entryId,kind,slot,recipient,actorUid,studentName,send){
- const token=SECRET(),invite=db.collection("invitations").doc(hash(token)),expires=Date.now()+14*86400000;
+function createPrivateInvitation(tx,entryId,kind,slot,recipient,actorUid,studentName,send,extension){
+ const token=SECRET(),invite=db.collection("invitations").doc(hash(token)),expires=Math.max(Date.now()+14*86400000,kind==="reference"&&extension?Date.parse(extension+"T00:00:00Z")+30*3600000:0);
  const url=origin+"/#"+(kind==="guardian"?"consent/":kind==="scholar"?"claim/":"reference/")+token;
  tx.create(invite,{entryId,kind,slot:kind==="reference"?slot:null,recipientName:recipient.name||"",
   recipientEmail:recipient.email,status:"pending",createdBy:actorUid,createdAt:stamp(),
@@ -151,7 +151,7 @@ function createPrivateInvitation(tx,entryId,kind,slot,recipient,actorUid,student
 function queueStudentForms(tx,entryId,entry,uid,referenceSlots,guardianNeeded){
  if(!beaconMail.enabled())return false;
  for(const slot of referenceSlots){
-  createPrivateInvitation(tx,entryId,"reference",slot,entry.references[slot],uid,entry.studentName,true);
+  createPrivateInvitation(tx,entryId,"reference",slot,entry.references[slot],uid,entry.studentName,true,entry.referenceExtensions?.[slot]);
  }
  if(guardianNeeded){
   createPrivateInvitation(tx,entryId,"guardian",null,{name:entry.guardianName,email:entry.guardianEmail},uid,entry.studentName,true);
@@ -550,7 +550,7 @@ exports.getMyEntry=onCall(opts,async r=>{
    milestones:milestoneSnap.docs.map(m=>({id:m.id,title:m.get("title"),details:m.get("details"),date:m.get("date"),verified:m.get("verified")===true})),
    ...safeSummary(d,doc.id),wasFinalist:!!d.finalistAt,preferredName:d.preferredName||"",
    school:d.school,submittedAt:d.submittedAt?.toDate?.()?.toISOString?.()||null,
-   guardianStatus:d.guardianStatus,referenceStatus:d.referenceStatus,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
+   guardianStatus:d.guardianStatus,referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
    selectedAt:d.selectedAt?.toDate?.()?.toISOString?.()||null,publicId:d.publicId||null,
    founderNote:d.status==="selected"?d.founderNote||"":"",recognitionName:d.recognitionName||d.studentName,
    deliveryPreference:d.deliveryPreference||"digital",address:d.address||null,opportunities:true,
@@ -631,7 +631,7 @@ exports.getReviewEntry=onCall(opts,async r=>{
    personalStatement:d.personalStatement,activities:d.activities,academicInterests:d.academicInterests,
    service:d.service,futureGoals:d.futureGoals,responsibilities:d.responsibilities,
    honors:d.honors,additionalInfo:d.additionalInfo,
-   referenceStatus:d.referenceStatus,referenceCount:d.referenceCount||0,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
+   referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus,referenceCount:d.referenceCount||0,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
    nominationFollowUpNeeded:needsNominationFollowUp(d),
    accountProcessing:{
     processing:entryProcessing(d.status),linked:!!d.applicantUid,confirmed:!!d.accountConfirmedAt,
@@ -854,7 +854,7 @@ exports.createInvitation=onCall(opts,async r=>{
    if(old.get("status")==="pending"&&old.get("kind")===kind&&(kind!=="reference"||old.get("slot")===slot))
     tx.update(old.ref,{status:"superseded",supersededAt:stamp()});
   }
-  return createPrivateInvitation(tx,entryId,kind,slot,recipient,r.auth.uid,d.studentName,useAppsScript);
+  return createPrivateInvitation(tx,entryId,kind,slot,recipient,r.auth.uid,d.studentName,useAppsScript,record.referenceExtensions?.[slot]);
  });
  let queued=useAppsScript;
  if(!queued&&mailEnabled.value()==="true"){
@@ -1202,7 +1202,7 @@ exports.submitNominationFollowUp=onCall(opts,async r=>{
    }
   }
   const formsQueued=queueStudentForms(tx,entryId,{
-   references:nextReferences,guardianName,guardianEmail,studentName:snapshot.get("studentName")
+   references:nextReferences,guardianName,guardianEmail,studentName:snapshot.get("studentName"),referenceExtensions:snapshot.get("referenceExtensions")||{}
   },r.auth.uid,slots,guardianNeeded);
   tx.update(entry,{references:nextReferences,ageBand,guardianName,guardianEmail,guardianStatus,referenceCount,referenceStatus,
    ...(guardianLocked?{}:{guardianRecord:admin.firestore.FieldValue.delete()}),
@@ -1372,7 +1372,7 @@ exports.setReferenceException=onCall(opts,async r=>{
    if(invitation.get("kind")!=="reference"||invitation.get("slot")!==slot||invitation.get("status")!=="pending")continue;
    if(mode==="waive")tx.update(invitation.ref,{status:"revoked",revokedAt:stamp()});
    if(mode==="extend"){
-    const until=Date.parse(deadline+"T00:00:00Z")+36*3600000;
+    const until=Date.parse(deadline+"T00:00:00Z")+30*3600000;
     const existing=invitation.get("expiresAt")?.toMillis()||0;
     if(until>existing)tx.update(invitation.ref,{expiresAt:admin.firestore.Timestamp.fromMillis(until)});
    }
