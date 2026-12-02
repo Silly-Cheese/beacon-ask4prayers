@@ -51,8 +51,12 @@ const entryProcessing=status=>status==="processing"||status==="submitted";
 const normalizedStudentName=value=>str(value,120).normalize("NFKC").replace(/\s+/g," ").toLowerCase();
 const nominationNameKey=(name,entryCycle=cycle)=>hash(entryCycle+":"+normalizedStudentName(name));
 const nominationRequestRef=uid=>db.collection("nominationAccountRequests").doc(hash(cycle+":"+uid));
+const waived=(entry,slot)=>!!entry.referenceWaivers?.[slot];
+const referencesSatisfied=entry=>(entry.referenceCount||0)+[0,1].filter(slot=>waived(entry,slot)).length>=2;
+const todayCentral=()=>{const p=Object.fromEntries(centralDate.formatToParts(new Date()).map(({type,value})=>[type,value]));return [p.year,p.month,p.day].join("-");};
+const extensionActive=(entry,slot)=>!!entry.referenceExtensions?.[slot]&&todayCentral()<=entry.referenceExtensions[slot];
 const needsNominationFollowUp=entry=>entry.type==="nomination"&&
- !!(entry.entryKeyHash||entryProcessing(entry.status)||(entry.accountConfirmedAt&&(entry.referenceCount||0)<2))&&!entry.nominationFollowUp?.requestedAt;
+ !!(entry.entryKeyHash||entryProcessing(entry.status)||(entry.accountConfirmedAt&&!referencesSatisfied(entry)))&&!entry.nominationFollowUp?.requestedAt;
 
 const canReachNominator=entry=>entry.privacy!=="anonymous"&&!!entry.nominator?.email;
 function nominationAddress(value){
@@ -495,7 +499,7 @@ exports.processStudentAccount=onCall(opts,async r=>{
    if(mode==="confirm"&&!processing&&current.accountConfirmedAt)
     throw new HttpsError("failed-precondition","This student's account is already confirmed.");
    if(mode==="link"){
-    if(current.type!=="nomination"||!claim?.exists||claim.get("nameKey")!==nominationNameKey(current.studentName,current.cycle||cycle))
+    if(current.type!=="nomination"||!claim?.exists||claim.get("deniedAt")||claim.get("approvedAt")||claim.get("nameKey")!==nominationNameKey(current.studentName,current.cycle||cycle))
      throw new HttpsError("failed-precondition","This connection request no longer matches the student record.");
     linkedUid=claim.get("applicantUid");
     if(!linkedUid)throw new HttpsError("failed-precondition","The account request is incomplete.");
@@ -533,7 +537,7 @@ exports.getMyEntries=onCall(opts,async r=>{
  ]);
  const linked=q.docs.some(doc=>doc.get("type")==="nomination"&&nominationNameKey(doc.get("studentName"),doc.get("cycle")||cycle)===request.get("nameKey"));
  return {entries:q.docs.map(s=>safeSummary(s.data(),s.id)),nominationConnection:request.exists?{
-  studentName:request.get("studentName"),pending:!request.get("approvedAt")&&!linked
+  studentName:request.get("studentName"),denied:!!request.get("deniedAt")&&!linked,pending:!request.get("deniedAt")&&!request.get("approvedAt")&&!linked
  }:null};
 });
 exports.getMyEntry=onCall(opts,async r=>{
@@ -546,7 +550,7 @@ exports.getMyEntry=onCall(opts,async r=>{
    milestones:milestoneSnap.docs.map(m=>({id:m.id,title:m.get("title"),details:m.get("details"),date:m.get("date"),verified:m.get("verified")===true})),
    ...safeSummary(d,doc.id),wasFinalist:!!d.finalistAt,preferredName:d.preferredName||"",
    school:d.school,submittedAt:d.submittedAt?.toDate?.()?.toISOString?.()||null,
-   guardianStatus:d.guardianStatus,referenceStatus:d.referenceStatus,
+   guardianStatus:d.guardianStatus,referenceStatus:d.referenceStatus,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
    selectedAt:d.selectedAt?.toDate?.()?.toISOString?.()||null,publicId:d.publicId||null,
    founderNote:d.status==="selected"?d.founderNote||"":"",recognitionName:d.recognitionName||d.studentName,
    deliveryPreference:d.deliveryPreference||"digital",address:d.address||null,opportunities:true,
@@ -605,8 +609,8 @@ exports.getReviewEntry=onCall(opts,async r=>{
   db.collection("nominationAccountRequests").where("nameKey","==",nominationNameKey(d.studentName,d.cycle||cycle)).limit(50).get(),
   db.collection("entries").where("studentName","in",studentNameVariants(d.studentName)).limit(50).get()
  ]):[null,null];
- const candidates=accountRequests?.docs.map(doc=>({
-  requestId:doc.id,studentName:doc.get("studentName"),school:doc.get("school"),grade:doc.get("grade")
+ const candidates=accountRequests?.docs.filter(doc=>!doc.get("deniedAt")&&!doc.get("approvedAt")).map(doc=>({
+  requestId:doc.id,studentName:doc.get("studentName"),school:doc.get("school"),grade:doc.get("grade"),accountEmail:manage?doc.get("accountEmail"):null
  }))||[];
  const existingAccounts=(olderAccounts?.docs||[]).filter(other=>other.id!==id&&
   (other.get("cycle")||cycle)===(d.cycle||cycle)&&!!other.get("applicantUid")&&
@@ -627,7 +631,7 @@ exports.getReviewEntry=onCall(opts,async r=>{
    personalStatement:d.personalStatement,activities:d.activities,academicInterests:d.academicInterests,
    service:d.service,futureGoals:d.futureGoals,responsibilities:d.responsibilities,
    honors:d.honors,additionalInfo:d.additionalInfo,
-   referenceStatus:d.referenceStatus,referenceCount:d.referenceCount||0,
+   referenceStatus:d.referenceStatus,referenceCount:d.referenceCount||0,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
    nominationFollowUpNeeded:needsNominationFollowUp(d),
    accountProcessing:{
     processing:entryProcessing(d.status),linked:!!d.applicantUid,confirmed:!!d.accountConfirmedAt,
@@ -718,8 +722,8 @@ function selectionRequirements(entry){
   pending.push({code:"follow_up",message:"The nominee must submit their follow-up details first."});
  if(!entry.verifiedEligibility)
   pending.push({code:"eligibility",message:"Eligibility must be verified first."});
- if((entry.referenceCount||0)<2)
-  pending.push({code:"references",message:"Two verified references are required."});
+ if(!referencesSatisfied(entry))
+  pending.push({code:"references",message:"Both references must be verified or waived."});
  if(entry.ageBand!=="adult"&&entry.guardianStatus!=="verified")
   pending.push({code:"consent",message:"Guardian consent must be verified."});
  return pending;
@@ -828,6 +832,7 @@ exports.createInvitation=onCall(opts,async r=>{
  if(!recipient?.email)throw new HttpsError("failed-precondition","This entry is missing the recipient email. Ask applicant to correct it.");
  if(kind==="guardian"&&d.guardianStatus==="verified")throw new HttpsError("failed-precondition","Guardian consent is already verified. Withdraw it before issuing another invitation.");
  if(kind==="reference"){
+  if(waived(d,slot))throw new HttpsError("failed-precondition","Reinstate this waived reference first.");
   const oldReference=await ref.collection("references").doc(String(slot)).get();
   if(oldReference.get("verified")===true)throw new HttpsError("failed-precondition","Reference already verified. Invalidate it before requesting a replacement.");
  }
@@ -841,6 +846,7 @@ exports.createInvitation=onCall(opts,async r=>{
      (kind!=="scholar"&&entryClosed(record.status))||
      (kind==="guardian"&&(record.ageBand==="adult"||record.guardianStatus==="verified")))
    throw new HttpsError("failed-precondition","The entry changed. Reopen the selection file and try again.");
+  if(kind==="reference"&&waived(record,slot))throw new HttpsError("failed-precondition","This reference is waived.");
   if(kind==="reference"&&(await tx.get(ref.collection("references").doc(String(slot)))).get("verified")===true)
    throw new HttpsError("failed-precondition","This reference is already verified.");
   const previous=await tx.get(db.collection("invitations").where("entryId","==",entryId));
@@ -887,7 +893,8 @@ exports.respondInvitation=onCall(opts,async r=>{
   const target=entryRef.collection("references").doc(String(i.slot));
   await db.runTransaction(async tx=>{
    const [fresh,entry,prior,program]=await Promise.all([tx.get(ref),tx.get(entryRef),tx.get(target),tx.get(intakeRef)]);
-   requireWindow(program,"reference");
+   if(waived(entry.data()||{},i.slot))throw new HttpsError("failed-precondition","This reference was waived.");
+   if(!(extensionActive(entry.data()||{},i.slot)&&intakeSettings(program).windows.reference.manual))requireWindow(program,"reference");
    if(fresh.get("status")!=="pending"||fresh.get("expiresAt").toMillis()<Date.now()||
       !entry.exists||entryClosed(entry.get("status"))||prior.get("verified")===true||
       entry.get("references")?.[i.slot]?.email!==i.recipientEmail)
@@ -929,6 +936,7 @@ exports.verifyRequirement=onCall(opts,async r=>{
   if(kind==="reference"){
    const doc=entry.collection("references").doc(String(slot));
    const [rs,other]=await Promise.all([tx.get(doc),tx.get(entry.collection("references").doc(String(1-slot)))]);
+   if(waived(s.data(),slot))throw new HttpsError("failed-precondition","Reinstate the waived reference before verification.");
    if(!rs.exists)throw new HttpsError("failed-precondition","Reference not submitted.");
    if(other.get("verified")===true&&other.get("recipientEmail")===rs.get("recipientEmail"))
     throw new HttpsError("failed-precondition","The two verified references must come from different people.");
@@ -1089,21 +1097,18 @@ exports.useVerifiedNominatorReference=onCall(opts,async r=>{
  if(d.type!=="nomination"||d.privacy==="anonymous"||!d.nominator?.email||["merged","withdrawn","selected","not_selected"].includes(d.status))throw new HttpsError("failed-precondition","No eligible verified nominator for this open entry.");
  const slot=Number(r.data?.slot);
  if(![0,1].includes(slot))err("Choose reference slot 1 or 2.");
+ if(waived(d,slot))throw new HttpsError("failed-precondition","Reinstate this waived reference first.");
  if(!bool(r.data?.identityVerified))err("Verify nominator identity independently first.");
- const other=await entry.collection("references").doc(String(1-slot)).get();
- if(other.get("recipientEmail")===d.nominator.email)
-  throw new HttpsError("failed-precondition","This nominator already occupies the other reference slot.");
- const ref=entry.collection("references").doc(String(slot));
- await ref.set({fullName:d.nominator.name,signature:"Verified nominator statement",answers:[
-  d.nominator.relationship||"Known by nominator",
-  d.personalStatement,d.personalStatement,
-  d.personalStatement,d.personalStatement
- ],recipientEmail:d.nominator.email,slot,submittedAt:d.submittedAt,verified:true,
-  verifiedBy:r.auth.uid,verifiedAt:stamp(),source:"verified_nominator"});
- const all=await entry.collection("references").get();
- const count=all.docs.filter(x=>x.get("verified")===true||x.id===String(slot)).length;
- await entry.update({referenceCount:count,referenceStatus:count>=2?"verified":"pending"});
- await audit("nominator_as_reference",entryId,r.auth.uid,{slot});
+ await db.runTransaction(async tx=>{
+  const [fresh,other]=await Promise.all([tx.get(entry),tx.get(entry.collection("references").doc(String(1-slot)))]);
+  const current=fresh.data();
+  if(!current||entryClosed(current.status)||waived(current,slot)||current.nominator?.email!==d.nominator.email)throw new HttpsError("failed-precondition","Reference record changed.");
+  if(other.get("recipientEmail")===d.nominator.email)throw new HttpsError("failed-precondition","This nominator already occupies the other reference slot.");
+  tx.set(entry.collection("references").doc(String(slot)),{fullName:d.nominator.name,signature:"Verified nominator statement",answers:[d.nominator.relationship||"Known by nominator",d.personalStatement,d.personalStatement,d.personalStatement,d.personalStatement],recipientEmail:d.nominator.email,slot,submittedAt:d.submittedAt,verified:true,verifiedBy:r.auth.uid,verifiedAt:stamp(),source:"verified_nominator"});
+  const count=other.get("verified")===true?2:1;
+  tx.update(entry,{referenceCount:count,referenceStatus:count===2?"verified":"pending",lastUpdatedAt:stamp()});
+  tx.create(db.collection("auditLogs").doc(),{action:"nominator_as_reference",entryId,actorUid:r.auth.uid,at:stamp(),slot});
+ });
  return {ok:true};
 });
 exports.createNominationKey=onCall(opts,async r=>{
@@ -1143,6 +1148,7 @@ async function nominationFollowUp(snapshot){
   ageBand:snapshot.get("ageBand")||"",
   guardianLocked:!!snapshot.get("guardianRecord")?.consent&&snapshot.get("guardianStatus")!=="withdrawn",
   references:[0,1].map(slot=>{
+   if(waived(snapshot.data(),slot))return "Waived";
    const reference=responses.docs.find(doc=>doc.id===String(slot));
    return reference?(reference.get("verified")===true?"Verified":"Response received"):"Pending";
   })
@@ -1165,7 +1171,7 @@ exports.submitNominationFollowUp=onCall(opts,async r=>{
   const contacts=references(fields.references);
   const savedReferences=snapshot.get("references")||[];
   const nextReferences=responses.map((response,slot)=>{
-   if(response.exists)return savedReferences[slot]||{name:"",email:"",relationship:""};
+   if(response.exists||waived(snapshot.data(),slot))return savedReferences[slot]||{name:"",email:"",relationship:""};
    const reference=contacts[slot];
    if(!reference?.name||!reference.email)err("Provide a name and email for each outstanding reference.");
    return reference;
@@ -1184,7 +1190,7 @@ exports.submitNominationFollowUp=onCall(opts,async r=>{
   const guardianStatus=ageBand==="adult"?"not_required":guardianLocked?snapshot.get("guardianStatus"):"pending";
   const referenceCount=responses.filter(response=>response.get("verified")===true).length;
   const referenceStatus=referenceCount===2?"verified":responses.some(response=>response.exists&&response.get("verified")!==true)?"awaiting_verification":"pending";
-  const slots=[0,1].filter(slot=>!responses[slot].exists);
+  const slots=[0,1].filter(slot=>!responses[slot].exists&&!waived(snapshot.data(),slot));
   const guardianNeeded=ageBand==="minor"&&!guardianLocked;
   if(beaconMail.enabled()){
    const previous=await tx.get(db.collection("invitations").where("entryId","==",entryId));
@@ -1339,4 +1345,82 @@ exports.mergeNomination=onCall(opts,async r=>{
  });
  await audit("nomination_merged",sourceId,r.auth.uid,{destinationEntryId:destId});
  return {ok:true,destinationEntryId:destId};
+});
+
+exports.setReferenceException=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),slot=Number(r.data?.slot),mode=str(r.data?.mode,30),reason=str(r.data?.reason,600),deadline=str(r.data?.deadline,10);
+ if(!id||id.includes("/")||![0,1].includes(slot)||!["waive","reinstate","extend","remove_extension"].includes(mode)||reason.length<8)err("Choose a reference action and provide a reason of at least 8 characters.");
+ if(mode==="extend"&&(!/^\d{4}-\d{2}-\d{2}$/.test(deadline)||!Number.isFinite(Date.parse(deadline+"T00:00:00Z"))||new Date(deadline+"T00:00:00Z").toISOString().slice(0,10)!==deadline||deadline<todayCentral()))err("Choose a valid future or current deadline.");
+ const entry=db.collection("entries").doc(id);
+ await db.runTransaction(async tx=>{
+  const [snap,reference,program,invites]=await Promise.all([tx.get(entry),tx.get(entry.collection("references").doc(String(slot))),tx.get(intakeRef),tx.get(db.collection("invitations").where("entryId","==",id))]);
+  if(!snap.exists||entryClosed(snap.get("status")))throw new HttpsError("failed-precondition","Entry is closed.");
+  const d=snap.data(),waivers={...d.referenceWaivers},extensions={...d.referenceExtensions};
+  const oldDeadline=extensions[slot]||intakeSettings(program).windows.reference.deadline||null;
+  if(mode==="waive"){
+   if(reference.get("verified")===true)err("This reference is already verified.");
+   waivers[slot]=true;
+  }else if(mode==="reinstate"){delete waivers[slot];}
+  else if(mode==="extend"){
+   const global=intakeSettings(program).windows.reference.deadline;
+   if(global&&deadline<global)err("An extension cannot precede the program deadline.");
+   if(waived(d,slot)||reference.get("verified")===true)err("Only outstanding references may be extended.");
+   extensions[slot]=deadline;
+  }else delete extensions[slot];
+  for(const invitation of invites.docs){
+   if(invitation.get("kind")!=="reference"||invitation.get("slot")!==slot||invitation.get("status")!=="pending")continue;
+   if(mode==="waive")tx.update(invitation.ref,{status:"revoked",revokedAt:stamp()});
+   if(mode==="extend"){
+    const until=Date.parse(deadline+"T00:00:00Z")+36*3600000;
+    const existing=invitation.get("expiresAt")?.toMillis()||0;
+    if(until>existing)tx.update(invitation.ref,{expiresAt:admin.firestore.Timestamp.fromMillis(until)});
+   }
+  }
+  tx.update(entry,{referenceWaivers:waivers,referenceExtensions:extensions,lastUpdatedAt:stamp()});
+  tx.create(db.collection("auditLogs").doc(),{action:"reference_"+mode,entryId:id,slot,actorUid:r.auth.uid,at:stamp(),reason,oldDeadline,newDeadline:extensions[slot]||null});
+ });
+ return {ok:true};
+});
+exports.denyNominationConnection=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),requestId=str(r.data?.requestId,100),reason=str(r.data?.reason,600);
+ if(!id||id.includes("/")||!/^[a-f0-9]{64}$/.test(requestId)||reason.length<8)err("Choose a request and provide a reason.");
+ const entry=db.collection("entries").doc(id),request=db.collection("nominationAccountRequests").doc(requestId);
+ await db.runTransaction(async tx=>{
+  const [e,q]=await Promise.all([tx.get(entry),tx.get(request)]);
+  if(!e.exists||e.get("type")!=="nomination"||!q.exists||q.get("approvedAt")||q.get("deniedAt")||q.get("nameKey")!==nominationNameKey(e.get("studentName"),e.get("cycle")||cycle))throw new HttpsError("failed-precondition","This request is no longer pending for the nomination.");
+  tx.update(request,{deniedAt:stamp(),deniedBy:r.auth.uid,denialReason:reason});
+  tx.create(db.collection("auditLogs").doc(),{action:"nomination_connection_denied",entryId:id,requestId,actorUid:r.auth.uid,at:stamp(),reason});
+ });
+ return {ok:true};
+});
+async function verifiedStudentAccount(email){
+ let user;
+ try{user=await admin.auth().getUserByEmail(email);}catch(e){if(e.code==="auth/user-not-found")throw new HttpsError("not-found","No Beacon account found for this email.");throw e;}
+ if(user.disabled||!user.emailVerified||user.customClaims?.admin||user.customClaims?.reviewer)throw new HttpsError("failed-precondition","Use an active, verified student account, not a committee account.");
+ return user;
+}
+exports.lookupNominationAccount=onCall(opts,async r=>{
+ owner(r);
+ const email=mail(r.data?.email);if(!email)err("Enter an email address.");
+ const user=await verifiedStudentAccount(email);
+ return {email:user.email,displayName:user.displayName||"",uid:user.uid};
+});
+exports.manuallyLinkNomination=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),email=mail(r.data?.email),uid=str(r.data?.uid,128),method=str(r.data?.verificationMethod,40),notes=str(r.data?.verificationNotes,600);
+ if(!id||id.includes("/")||!email||!uid||!["school","guardian","existing_records","other"].includes(method)||notes.length<12)err("Verify identity and provide notes before linking.");
+ const user=await verifiedStudentAccount(email);
+ if(user.uid!==uid)throw new HttpsError("failed-precondition","The account changed. Look it up again.");
+ const entry=db.collection("entries").doc(id),request=nominationRequestRef(uid);
+ await db.runTransaction(async tx=>{
+  const [e,q,recusal]=await Promise.all([tx.get(entry),tx.get(request),tx.get(entry.collection("recusals").doc(r.auth.uid))]);
+  if(!e.exists||e.get("type")!=="nomination"||["merged","withdrawn"].includes(e.get("status"))||recusal.exists)throw new HttpsError("failed-precondition","Nomination unavailable.");
+  if(e.get("applicantUid")&&e.get("applicantUid")!==uid)throw new HttpsError("already-exists","A different account is already linked.");
+  tx.update(entry,{applicantUid:uid,applicantEmail:email,accountConfirmedAt:stamp(),accountVerification:{method,notes,verifiedBy:r.auth.uid,verifiedAt:stamp()},lastUpdatedAt:stamp()});
+  if(q.exists&&q.get("nameKey")===nominationNameKey(e.get("studentName"),e.get("cycle")||cycle))tx.update(request,{approvedAt:stamp(),approvedEntryId:id,deniedAt:admin.firestore.FieldValue.delete()});
+  tx.create(db.collection("auditLogs").doc(),{action:"nomination_manually_linked",entryId:id,actorUid:r.auth.uid,at:stamp(),linkedUid:uid,verificationMethod:method,verificationNotes:notes});
+ });
+ return {ok:true};
 });
