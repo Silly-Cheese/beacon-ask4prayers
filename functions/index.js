@@ -1395,32 +1395,35 @@ exports.denyNominationConnection=onCall(opts,async r=>{
  });
  return {ok:true};
 });
-async function verifiedStudentAccount(email){
+async function activeStudentAccount(email){
  let user;
  try{user=await admin.auth().getUserByEmail(email);}catch(e){if(e.code==="auth/user-not-found")throw new HttpsError("not-found","No Beacon account found for this email.");throw e;}
- if(user.disabled||!user.emailVerified||user.customClaims?.admin||user.customClaims?.reviewer)throw new HttpsError("failed-precondition","Use an active, verified student account, not a committee account.");
+ if(user.disabled)throw new HttpsError("failed-precondition","This student account is disabled.");
+ if(user.customClaims?.admin||user.customClaims?.reviewer)throw new HttpsError("failed-precondition","Committee accounts cannot be linked as student accounts.");
  return user;
 }
 exports.lookupNominationAccount=onCall(opts,async r=>{
  owner(r);
  const email=mail(r.data?.email);if(!email)err("Enter an email address.");
- const user=await verifiedStudentAccount(email);
- return {email:user.email,displayName:user.displayName||"",uid:user.uid};
+ const user=await activeStudentAccount(email);
+ return {email:user.email,displayName:user.displayName||"",uid:user.uid,emailVerified:user.emailVerified===true};
 });
 exports.manuallyLinkNomination=onCall(opts,async r=>{
  owner(r);
  const id=str(r.data?.entryId,140),email=mail(r.data?.email),uid=str(r.data?.uid,128),method=str(r.data?.verificationMethod,40),notes=str(r.data?.verificationNotes,600);
  if(!id||id.includes("/")||!email||!uid||!["school","guardian","existing_records","other"].includes(method)||notes.length<12)err("Verify identity and provide notes before linking.");
- const user=await verifiedStudentAccount(email);
+ const user=await activeStudentAccount(email);
+ const overrideReason=str(r.data?.overrideReason,600),emailVerificationOverride=user.emailVerified!==true;
+ if(emailVerificationOverride&&(r.data?.overrideEmailVerification!==true||overrideReason.length<12))throw new HttpsError("failed-precondition","Explicitly approve the email verification override and provide a reason of at least 12 characters.");
  if(user.uid!==uid)throw new HttpsError("failed-precondition","The account changed. Look it up again.");
  const entry=db.collection("entries").doc(id),request=nominationRequestRef(uid);
  await db.runTransaction(async tx=>{
   const [e,q,recusal]=await Promise.all([tx.get(entry),tx.get(request),tx.get(entry.collection("recusals").doc(r.auth.uid))]);
   if(!e.exists||e.get("type")!=="nomination"||["merged","withdrawn"].includes(e.get("status"))||recusal.exists)throw new HttpsError("failed-precondition","Nomination unavailable.");
   if(e.get("applicantUid")&&e.get("applicantUid")!==uid)throw new HttpsError("already-exists","A different account is already linked.");
-  tx.update(entry,{applicantUid:uid,applicantEmail:email,accountConfirmedAt:stamp(),accountVerification:{method,notes,verifiedBy:r.auth.uid,verifiedAt:stamp()},lastUpdatedAt:stamp()});
+  tx.update(entry,{applicantUid:uid,applicantEmail:email,accountConfirmedAt:stamp(),accountVerification:{method,notes,verifiedBy:r.auth.uid,verifiedAt:stamp(),emailVerificationOverride,overrideReason:emailVerificationOverride?overrideReason:null},lastUpdatedAt:stamp()});
   if(q.exists&&q.get("nameKey")===nominationNameKey(e.get("studentName"),e.get("cycle")||cycle))tx.update(request,{approvedAt:stamp(),approvedEntryId:id,deniedAt:admin.firestore.FieldValue.delete()});
-  tx.create(db.collection("auditLogs").doc(),{action:"nomination_manually_linked",entryId:id,actorUid:r.auth.uid,at:stamp(),linkedUid:uid,verificationMethod:method,verificationNotes:notes});
+  tx.create(db.collection("auditLogs").doc(),{action:"nomination_manually_linked",entryId:id,actorUid:r.auth.uid,at:stamp(),linkedUid:uid,verificationMethod:method,verificationNotes:notes,emailVerificationOverride,overrideReason:emailVerificationOverride?overrideReason:null});
  });
  return {ok:true};
 });
