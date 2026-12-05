@@ -115,7 +115,7 @@ function validateFinal(d){
  if(d.ageBand==="minor"&&d.guardianEmail===d.applicantEmail)err("Use a separate email for your guardian.");
  // GPA is documented at eligibility screening; nominations may lack access to grades.
 }
-const safeSummary=(d,id)=>({entryId:id,studentName:d.studentName||"",type:d.type||"self",cycle:d.cycle||cycle,status:d.status||"draft",grade:d.grade||"",referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus||"pending",guardianStatus:d.guardianStatus||"pending",createdAt:d.createdAt?.toDate?.()?.toISOString?.()||null});
+const safeSummary=(d,id)=>({entryId:id,isTest:d.isTest===true,studentName:d.studentName||"",type:d.type||"self",cycle:d.cycle||cycle,status:d.status||"draft",grade:d.grade||"",referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus||"pending",guardianStatus:d.guardianStatus||"pending",createdAt:d.createdAt?.toDate?.()?.toISOString?.()||null});
 async function audit(action,entryId,uid,extra={}){await db.collection("auditLogs").add({action,entryId,actorUid:uid||null,at:stamp(),...extra});}
 exports.deliverBeaconMail=beaconMail.deliveryWorker(db,admin,origin);
 exports.sendBeaconVerification=onCall(opts,async r=>{
@@ -149,7 +149,7 @@ function createPrivateInvitation(tx,entryId,kind,slot,recipient,actorUid,student
  return {url,expiresAt:new Date(expires).toISOString()};
 }
 function queueStudentForms(tx,entryId,entry,uid,referenceSlots,guardianNeeded){
- if(!beaconMail.enabled())return false;
+ if(entry.isTest||!beaconMail.enabled())return false;
  for(const slot of referenceSlots){
   createPrivateInvitation(tx,entryId,"reference",slot,entry.references[slot],uid,entry.studentName,true,entry.referenceExtensions?.[slot]);
  }
@@ -414,7 +414,7 @@ async function findNominations(name){
   entries.where("nominationNameKey","==",nominationNameKey(name)).limit(50).get(),
   entries.where("studentName","in",names).limit(50).get()
  ]);
- return [...indexed.docs,...legacy.docs].filter(doc=>doc.get("type")==="nomination"&&
+ return [...indexed.docs,...legacy.docs].filter(doc=>doc.get("type")==="nomination"&&!doc.get("isTest")&&
   (doc.get("cycle")||cycle)===cycle&&![ "merged","withdrawn" ].includes(doc.get("status"))&&normalizedStudentName(doc.get("studentName"))===normalized);
 }
 exports.findNominationByName=onCall(opts,async r=>{
@@ -576,7 +576,7 @@ exports.listReviewQueue=onCall(opts,async r=>{
  const reviewedIds=new Set(personalReviews.filter(doc=>doc.exists).map(doc=>doc.ref.parent.parent.id));
  const recusedIds=new Set(recusals.filter(doc=>doc.exists).map(doc=>doc.ref.parent.parent.id));
  const entries=page.flatMap(doc=>{
-  if(recusedIds.has(doc.id))return [];
+  if(recusedIds.has(doc.id)||doc.get("isTest")&&!isAdmin(r))return [];
   const entry=doc.data();
   return [{...safeSummary(entry,doc.id),school:entry.school||"",myReviewSaved:reviewedIds.has(doc.id),
    requirementsPending:selectionRequirements(entry).length,
@@ -597,6 +597,7 @@ exports.getReviewEntry=onCall(opts,async r=>{
  if(!snap.exists)throw new HttpsError("not-found","Entry not found.");
  if(recusal.exists)throw new HttpsError("permission-denied","You have recused yourself from reviewing this entry.");
  const d=snap.data();
+ if(d.isTest&&!isAdmin(r))throw new HttpsError("permission-denied","Test files are administrator only.");
  const [refs,votes,endorsements,duplicates]=await Promise.all([
   ref.collection("references").get(),ref.collection("reviews").get(),ref.collection("endorsements").limit(20).get(),
   d.duplicateKey?db.collection("entries").where("duplicateKey","==",d.duplicateKey).limit(10).get():null
@@ -618,12 +619,12 @@ exports.getReviewEntry=onCall(opts,async r=>{
   (other.get("type")==="self"||!!other.get("accountConfirmedAt")))
   .map(other=>({sourceEntryId:other.id,school:other.get("school")||"",
     grade:other.get("grade")||"",type:other.get("type")||"self",status:other.get("status")||"submitted"}));
- const roster=manage&&d.status==="finalist"&&d.cycle===cycle
-  ?await db.collection("entries").where("status","==","selected").where("cycle","==",cycle).limit(2).get():null;
+ const roster=manage&&!d.isTest&&d.status==="finalist"&&d.cycle===cycle
+  ?await db.collection("entries").where("status","==","selected").where("cycle","==",cycle).get():null;
  const decisionReadiness=manage&&!entryClosed(d.status)?{
   method:votes.size<3?"founder":"committee",
   select:[...decisionBlockers(d,"select",votes,mine),
-   ...(roster?.size>=2?["Two Beacon Scholars have already been selected for this class."]:[])],
+   ...(roster?.docs.filter(doc=>!doc.get("isTest")).length>=2?["Two Beacon Scholars have already been selected for this class."]:[])],
   decline:decisionBlockers(d,"decline",votes,mine)
  }:null;
  return {entry:{
@@ -771,7 +772,7 @@ exports.setEligibility=onCall(opts,async r=>{
    ...(!eligible?{decision:"decline",decisionMethod:"ineligible",decisionFromStatus:status,decidedBy:r.auth.uid,selectedAt:null,publicId:null,founderNote:""}:{})});
   tx.create(db.collection("auditLogs").doc(),{action:"eligibility_review",entryId:id,actorUid:r.auth.uid,at:stamp(),
    eligible,fromStatus:status,toStatus:next});
-   if(!eligible&&mailEnabled.value()==="true"&&s.get("applicantEmail"))tx.create(db.collection("mail").doc(),{to:[s.get("applicantEmail")],createdAt:stamp(),message:{subject:"Beacon Scholars: Eligibility Decision",text:"Thank you for your Beacon Scholars submission. Following eligibility review, your entry does not meet the program eligibility requirements and will not proceed this cycle. Please contact Beacon if you believe this decision was made in error."}});
+   if(!eligible&&!s.get("isTest")&&mailEnabled.value()==="true"&&s.get("applicantEmail"))tx.create(db.collection("mail").doc(),{to:[s.get("applicantEmail")],createdAt:stamp(),message:{subject:"Beacon Scholars: Eligibility Decision",text:"Thank you for your Beacon Scholars submission. Following eligibility review, your entry does not meet the program eligibility requirements and will not proceed this cycle. Please contact Beacon if you believe this decision was made in error."}});
  });
  return {ok:true};
 });
@@ -837,12 +838,12 @@ exports.createInvitation=onCall(opts,async r=>{
   const oldReference=await ref.collection("references").doc(String(slot)).get();
   if(oldReference.get("verified")===true)throw new HttpsError("failed-precondition","Reference already verified. Invalidate it before requesting a replacement.");
  }
- const useAppsScript=kind!=="scholar"&&beaconMail.enabled();
+ const useAppsScript=!d.isTest&&kind!=="scholar"&&beaconMail.enabled();
  const {url,expiresAt}=await db.runTransaction(async tx=>{
   const fresh=await tx.get(ref);
   const record=fresh.data();
   const currentEmail=kind==="guardian"?record?.guardianEmail:kind==="scholar"?record?.applicantEmail:record?.references?.[slot]?.email;
-  if(!record||currentEmail!==recipient.email||["merged","withdrawn"].includes(record.status)||
+  if(!record||!!record.isTest!==!!d.isTest||currentEmail!==recipient.email||["merged","withdrawn"].includes(record.status)||
      (kind==="scholar"&&record.status!=="selected")||
      (kind!=="scholar"&&entryClosed(record.status))||
      (kind==="guardian"&&(record.ageBand==="adult"||record.guardianStatus==="verified")))
@@ -858,7 +859,7 @@ exports.createInvitation=onCall(opts,async r=>{
   return createPrivateInvitation(tx,entryId,kind,slot,recipient,r.auth.uid,d.studentName,useAppsScript,record.referenceExtensions?.[slot]);
  });
  let queued=useAppsScript;
- if(!queued&&mailEnabled.value()==="true"){
+ if(!d.isTest&&!queued&&mailEnabled.value()==="true"){
    // The official Firebase Trigger Email extension must be configured for 'mail'
    // with a valid SMTP provider. No public client may write to this collection.
    await db.collection("mail").add({
@@ -979,21 +980,21 @@ exports.finalizeDecision=onCall(opts,async r=>{
    if(method!=="override"&&blockers.length)throw new HttpsError("failed-precondition",blockers[0]);
    if(method==="override"&&decision==="select"&&(!d.verifiedEligibility||(d.ageBand!=="adult"&&d.guardianStatus!=="verified")))throw new HttpsError("failed-precondition","Selection overrides still require verified eligibility and applicable guardian consent.");
   const selected=decision==="select",entryCycle=d.cycle||cycle;
-  if(selected&&entryCycle===cycle){
+  if(selected&&!d.isTest&&entryCycle===cycle){
    const lock=intakeRef;
    // Serialize roster changes, including when the selected-entries query is empty.
    await tx.get(lock);
-   const scholars=await tx.get(db.collection("entries").where("status","==","selected").where("cycle","==",entryCycle).limit(2));
-   if(scholars.size>=2)throw new HttpsError("failed-precondition","Two Beacon Scholars have already been selected for this class.");
+   const scholars=await tx.get(db.collection("entries").where("status","==","selected").where("cycle","==",entryCycle));
+   if(scholars.docs.filter(doc=>!doc.get("isTest")).length>=2)throw new HttpsError("failed-precondition","Two Beacon Scholars have already been selected for this class.");
    tx.set(lock,{scholarRosterVersion:admin.firestore.FieldValue.increment(1)},{merge:true});
   }
-  const publicId=selected?"BCN-"+entryCycle+"-"+id.slice(0,8).toUpperCase():null;
+  const publicId=selected?(d.isTest?"TEST-":"BCN-")+entryCycle+"-"+id.slice(0,8).toUpperCase():null;
   tx.update(entry,{status:selected?"selected":"not_selected",decision,decisionFromStatus:d.status,decisionMethod:method,decisionOverrideReason:method==="override"?overrideReason:null,decidedBy:r.auth.uid,
    selectedAt:selected?stamp():null,publicId,founderNote:selected?note:"",lastUpdatedAt:stamp()});
   tx.create(db.collection("auditLogs").doc(),{
    action:"decision_finalized",entryId:id,actorUid:r.auth.uid,at:stamp(),decision,decisionMethod:method,reviewCount:votes.size,overrideReason:method==="override"?overrideReason:null,overriddenRequirements:method==="override"?blockers:[]
   });
-  if(mailEnabled.value()==="true"&&d.applicantEmail){
+  if(!d.isTest&&mailEnabled.value()==="true"&&d.applicantEmail){
    tx.create(db.collection("mail").doc(),{to:[d.applicantEmail],createdAt:stamp(),message:{
     subject:selected?"Beacon Scholars: Recognition Decision":"Beacon Scholars: Application Decision",
     text:selected?
@@ -1206,7 +1207,7 @@ exports.submitNominationFollowUp=onCall(opts,async r=>{
    }
   }
   const formsQueued=queueStudentForms(tx,entryId,{
-   references:nextReferences,guardianName,guardianEmail,studentName:snapshot.get("studentName"),referenceExtensions:snapshot.get("referenceExtensions")||{}
+   isTest:snapshot.get("isTest")===true,references:nextReferences,guardianName,guardianEmail,studentName:snapshot.get("studentName"),referenceExtensions:snapshot.get("referenceExtensions")||{}
   },r.auth.uid,slots,guardianNeeded);
   tx.update(entry,{references:nextReferences,ageBand,guardianName,guardianEmail,guardianStatus,referenceCount,referenceStatus,
    ...(guardianLocked?{}:{guardianRecord:admin.firestore.FieldValue.delete()}),
@@ -1242,7 +1243,7 @@ exports.verifyScholar=onCall(opts,async r=>{
  const id=str(r.data?.publicId,50).toUpperCase();
  if(!/^BCN-\d{4}-[A-Z0-9]{8}$/.test(id))return {valid:false};
  const q=await db.collection("entries").where("publicId","==",id).limit(1).get();
- if(q.empty||q.docs[0].get("status")!=="selected")return {valid:false};
+ if(q.empty||q.docs[0].get("isTest")||q.docs[0].get("status")!=="selected")return {valid:false};
  const d=q.docs[0].data();
  return {valid:true,classYear:d.cycle,program:"Beacon Scholars • The Prayer Project",
    name:d.scholarAccepted===true&&d.publicityConsent===true?(d.recognitionName||d.studentName):null,
@@ -1326,6 +1327,7 @@ exports.mergeNomination=onCall(opts,async r=>{
  const [s,d]=await Promise.all([sourceRef.get(),destRef.get()]);
  if(!s.exists||!d.exists)throw new HttpsError("not-found","Entry not found.");
  const source=s.data(),dest=d.data();
+ if(source.isTest||dest.isTest)throw new HttpsError("failed-precondition","Test records cannot be merged.");
  if(source.type!=="nomination")throw new HttpsError("failed-precondition","Only nominations can become supporting endorsements.");
  if(source.duplicateKey!==dest.duplicateKey||source.cycle!==dest.cycle)
   throw new HttpsError("failed-precondition","These entries do not match on normalized student name, school, year and cycle.");
@@ -1336,6 +1338,7 @@ exports.mergeNomination=onCall(opts,async r=>{
  const endorsement=destRef.collection("endorsements").doc(sourceId);
  await db.runTransaction(async tx=>{
   const [currentSource,currentDestination,old]=await Promise.all([tx.get(sourceRef),tx.get(destRef),tx.get(endorsement)]);
+  if(currentSource.get("isTest")||currentDestination.get("isTest"))throw new HttpsError("failed-precondition","Test records cannot be merged.");
   if(old.exists||currentSource.get("status")==="merged")throw new HttpsError("already-exists","Nomination already merged.");
   if(!currentSource.exists||!currentDestination.exists||entryClosed(currentSource.get("status"))||entryClosed(currentDestination.get("status")))
    throw new HttpsError("failed-precondition","Both entries must remain open to merge a nomination.");
@@ -1430,4 +1433,51 @@ exports.manuallyLinkNomination=onCall(opts,async r=>{
   tx.create(db.collection("auditLogs").doc(),{action:"nomination_manually_linked",entryId:id,actorUid:r.auth.uid,at:stamp(),linkedUid:uid,verificationMethod:method,verificationNotes:notes,emailVerificationOverride,overrideReason:emailVerificationOverride?overrideReason:null});
  });
  return {ok:true};
+});
+
+/** Administrator-only sandbox management. Never deletes Auth users or audit history. */
+exports.manageTestEntry=onCall({...opts,timeoutSeconds:120},async r=>{
+ owner(r);
+ const mode=str(r.data?.mode,20),id=str(r.data?.entryId,140);
+ if(mode==="create"){
+  const ref=db.collection("entries").doc(), name="TEST Student "+ref.id.slice(0,6);
+  await db.runTransaction(async tx=>{
+   tx.create(ref,{...normalize({studentName:name,school:"Fictional Test School",grade:"12",graduationYear:Number(cycle),gpa:3.8,ageBand:"adult",personalStatement:"Fictional sandbox application for testing the Beacon Scholars selection workflow. Not a real applicant.",applicantEmail:r.auth.token.email}),entryId:ref.id,cycle,type:"self",isTest:true,status:"processing",applicantUid:r.auth.uid,submitterUid:r.auth.uid,accountConfirmedAt:stamp(),verifiedEligibility:false,guardianStatus:"not_required",referenceStatus:"pending",referenceCount:0,publicId:null,decision:null,submittedAt:stamp(),createdAt:stamp(),lastUpdatedAt:stamp()});
+   tx.create(db.collection("auditLogs").doc(),{action:"test_created",entryId:ref.id,actorUid:r.auth.uid,at:stamp()});
+  });
+  return {ok:true,entryId:ref.id};
+ }
+ if(!id||id.includes("/")||!["mark","reset","delete"].includes(mode))err("Choose a test action and entry.");
+ if(r.data?.confirmation!==id)err("Confirm the exact entry ID.");
+ const ref=db.collection("entries").doc(id);
+ return db.runTransaction(async tx=>{
+  const snap=await tx.get(ref);
+  if(!snap.exists)throw new HttpsError("not-found","Entry not found.");
+  const d=snap.data();
+  if(mode==="mark"){
+   if(d.isTest)return {ok:true};
+   if(d.applicantUid&&d.applicantUid!==r.auth.uid)throw new HttpsError("failed-precondition","Only unlinked records or records linked to your own admin account can be marked as test.");
+   if(d.status==="merged"||d.mergedInto||d.endorsementCount)throw new HttpsError("failed-precondition","Merged or endorsed records cannot become tests.");
+   const lock=db.collection("programSettings").doc(d.cycle||cycle);
+   await tx.get(lock);
+   tx.update(ref,{isTest:true,testMarkedBy:r.auth.uid,testMarkedAt:stamp(),publicId:d.status==="selected"?"TEST-"+(d.cycle||cycle)+"-"+id.slice(0,8).toUpperCase():null,lastUpdatedAt:stamp()});
+   tx.set(lock,{scholarRosterVersion:admin.firestore.FieldValue.increment(1)},{merge:true});
+  }else{
+   if(!d.isTest)throw new HttpsError("permission-denied","Only test records can be reset or deleted.");
+   const queries=["reviews","recusals","references","milestones","endorsements"].map(name=>ref.collection(name));
+   for(const name of ["invitations","beaconMailJobs","nominationKeys","selfSubmissionKeys","nominationReceipts","nominationImportKeys"])queries.push(db.collection(name).where("entryId","==",id));
+   queries.push(db.collection("nominationAccountRequests").where("approvedEntryId","==",id));
+   const results=await Promise.all(queries.map(q=>tx.get(q)));
+   const docs=results.flatMap(q=>q.docs);
+   if(docs.length>450)throw new HttpsError("failed-precondition","Too many linked records for safe single-transaction cleanup.");
+   for(const doc of docs)tx.delete(doc.ref);
+   if(mode==="delete")tx.delete(ref);
+   else{
+    const remove=admin.firestore.FieldValue.delete();
+    tx.update(ref,{status:"processing",verifiedEligibility:false,eligibilityNote:"",decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,decidedBy:null,selectedAt:null,publicId:null,founderNote:"",finalistAt:null,scholarAccepted:false,publicityConsent:false,recognitionName:remove,deliveryPreference:remove,address:remove,referenceCount:0,referenceStatus:"pending",referenceWaivers:{},referenceExtensions:{},guardianRecord:remove,guardianStatus:d.ageBand==="adult"?"not_required":"pending",nominationFollowUp:remove,entryKeyHash:remove,formsQueued:false,accountProcessingReturnStage:remove,lastUpdatedAt:stamp()});
+   }
+  }
+  tx.create(db.collection("auditLogs").doc(),{action:"test_"+mode,entryId:id,actorUid:r.auth.uid,at:stamp()});
+  return {ok:true,entryId:id};
+ });
 });
