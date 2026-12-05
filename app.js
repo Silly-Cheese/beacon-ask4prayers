@@ -1424,6 +1424,8 @@ async function showCommittee(focusQueue=false){
    intake.append(el("summary","Intake settings · "+(result.intake.intakeOpen?"Open":"Closed")),renderIntakeControls(result.intake));
    box.append(intake);
    box.append(renderNominationCsvImport(result.intake.nominationPostalDelivery===true));
+    const sandbox=workspaceCard("Test application sandbox","Create a fictional application linked to your administrator account, even while intake is closed. Test records do not occupy official Scholar positions.");
+    const create=el("button","Create test application","btn btn-outline");create.type="button";create.onclick=async()=>{create.disabled=true;try{const result=await call("manageTestEntry",{mode:"create"});queueType="test";await openReview(result.entryId);}catch(e){notify(readable(e));}finally{create.disabled=false;}};sandbox.append(create);box.append(sandbox);
   }
   const entries=[...(result.entries||[])];
   let cursor=result.nextCursor;
@@ -1472,7 +1474,7 @@ async function showCommittee(focusQueue=false){
   const type=el("select");
   const workField=el("label","Review and follow-up");
   const work=el("select");
-  for(const [control,options] of [[type,[["all","All entry types"],["self","Applications"],["nomination","Nominations"]]],
+  for(const [control,options] of [[type,[["all","Official entries"],["self","Applications"],["nomination","Nominations"],...(result.intake?[["test","Test records"]]:[])]],
    [work,[["all","All review activity"],["account_connection","Needs account processing (new and older)"],["needs_review","Needs my evaluation"],["reviewed","I’ve evaluated"],["follow_up","Requirements pending"],
     ...(result.intake?[["letter_contact","Needs letter delivery route"]]:[])]]]){
    for(const [value,label] of options){
@@ -1488,7 +1490,7 @@ async function showCommittee(focusQueue=false){
   refresh.onclick=()=>showCommittee();
   const render=()=>{
    const term=queueSearch.trim().toLowerCase();
-   const matching=entries.filter(item=>(queueType==="all"||item.type===queueType)&&
+   const matching=entries.filter(item=>(queueType==="test"?item.isTest:!item.isTest&&(queueType==="all"||item.type===queueType))&&
     (queueWork==="all"||(queueWork==="needs_review"&&!selectionFilesClosed(item.status)&&!item.myReviewSaved)||
      (queueWork==="account_connection"&&item.accountConnectionNeeded)||
      (queueWork==="reviewed"&&item.myReviewSaved)||(queueWork==="follow_up"&&!selectionFilesClosed(item.status)&&item.requirementsPending>0)||
@@ -1499,11 +1501,11 @@ async function showCommittee(focusQueue=false){
     button.setAttribute("aria-pressed",String(queueStage===value));
     total.textContent=String(matching.filter(item=>matchesStage(item,value)).length);
    }
-   count.textContent=filtered.length+" shown · "+entries.length+" loaded";
+   count.textContent=filtered.length+" shown · "+entries.filter(item=>queueType==="test"?item.isTest:!item.isTest).length+" loaded";
    list.replaceChildren();
    if(!filtered.length)list.append(el("p",cursor?"No matches in the loaded entries. Load more to continue.":"No entries match this view.","muted"));
    for(const item of filtered){
-    const row=entryRow(item,"Open selection file",()=>openReview(item.entryId),item.school);
+    const row=entryRow(item,"Open selection file",()=>openReview(item.entryId),item.school);if(item.isTest)row.firstElementChild.append(el("strong","TEST RECORD","help"));
     if(result.personalReviewQueue){
      const notes=[item.myReviewSaved?"Evaluation saved":!selectionFilesClosed(item.status)?"Your evaluation pending":""];
      if(!selectionFilesClosed(item.status)&&item.requirementsPending)
@@ -1740,14 +1742,14 @@ async function openReview(entryId,section="overview"){
   const result=await call("getReviewEntry",{entryId}),d=result.entry;
   if(request!==reviewRequest||currentUser?.uid!==uid||location.hash!=="#committee")return;
   container.replaceChildren(back);
-  const core=workspaceCard(d.studentName);
+  const core=workspaceCard((d.isTest?"TEST · ":"")+d.studentName);
   const summary=el("div",undefined,"workspace-card-heading");
   summary.append(el("p",entryType(d)+(d.grade?" · Grade "+d.grade:""),"muted"),statusBadge(d.status));
   core.append(summary);
   const files=el("div",undefined,"committee-file");
   files.id="committee-file";
   files.dataset.entryId=entryId;
-  const letters=committeeLetterActions(d);
+  const letters=d.isTest?null:committeeLetterActions(d);
   if(letters)core.append(letters);
   const reviewSummary=d.reviewCount+" recorded"+(Number.isInteger(d.approveVotes)?" · "+d.approveVotes+" recommend selection":"");
   core.append(workspaceFacts([
@@ -1756,6 +1758,8 @@ async function openReview(entryId,section="overview"){
   if(d.decisionMethod)core.append(infoRow("Decision method",({founder:"Founder review",committee:"Committee review",override:"Administrative override",ineligible:"Ineligible — automatic decline"}[d.decisionMethod]||d.decisionMethod)));
   const overview=el("div",undefined,"workspace-stack");
   overview.id="review-overview";
+   if(d.canManage){const sandbox=workspaceCard("Test application management",d.isTest?"Sandbox only. Official selection limits and automated entry emails are disabled for this record.":"Only mark a genuinely fictional record as test. This is irreversible.");
+    for(const [mode,label] of (d.isTest?[["reset","Reset test application"],["delete","Permanently delete test application"]]:[["mark","Mark as test application"]])){const btn=el("button",label,"btn btn-outline");btn.type="button";btn.onclick=async()=>{const confirmation=prompt(label+"? Type the exact entry ID to confirm: "+entryId);if(confirmation!==entryId)return;btn.disabled=true;try{await call("manageTestEntry",{mode,entryId,confirmation});notify("Test record "+(mode==="delete"?"deleted":mode==="reset"?"reset":"marked"));reviewDrafts.delete(entryId);queueType="test";if(mode==="delete")await showCommittee();else await openReview(entryId);}catch(e){notify(readable(e));}finally{btn.disabled=false;}};sandbox.append(btn);}overview.append(sandbox);}
   const closed=selectionFilesClosed(d.status);
   const account=renderAccountProcessing(d);
   if(account)overview.append(account);
