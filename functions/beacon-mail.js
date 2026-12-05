@@ -68,7 +68,7 @@ function deliveryWorker(db,admin,origin){
     ]);
     const record=entry.data();
     const recipient=job.kind==="guardian"?record?.guardianEmail:record?.references?.[invite.get("slot")]?.email;
-    if(!record||["selected","not_selected","merged","withdrawn"].includes(record.status)||
+    if(!record||record.isTest||["selected","not_selected","merged","withdrawn"].includes(record.status)||
        invite.get("status")!=="pending"||invite.get("expiresAt")?.toMillis()<=Date.now()||
        recipient!==job.recipient||(job.kind==="guardian"&&record.ageBand==="adult")){
      await finish("cancelled");return;
