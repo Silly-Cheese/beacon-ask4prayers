@@ -705,7 +705,7 @@ exports.recordReview=onCall(opts,async r=>{
   const [snap,recused,existingReviews]=await Promise.all([tx.get(ref),tx.get(recusal),tx.get(ref.collection("reviews"))]);
   if(!snap.exists)throw new HttpsError("not-found","Entry not found.");
   if(recused.exists)throw new HttpsError("permission-denied","You are recused.");
-  if(entryClosed(snap.get("status"))||entryProcessing(snap.get("status")))throw new HttpsError("failed-precondition","Complete Processing before starting evaluations.");
+  if(entryClosed(snap.get("status")))throw new HttpsError("failed-precondition","Entry is not open for review.");
   if(existingReviews.size>=5&&!existingReviews.docs.some(x=>x.id===r.auth.uid))
    throw new HttpsError("failed-precondition","The committee already has five reviews.");
   tx.set(review,{uid:r.auth.uid,scores:out,total:Object.values(out).reduce((a,b)=>a+b,0),
@@ -761,16 +761,17 @@ exports.setEligibility=onCall(opts,async r=>{
   if(entryClosed(s.get("status")))throw new HttpsError("failed-precondition","Entry is no longer open for decisions.");
   if(r.data?.fromStatus&&r.data.fromStatus!==s.get("status"))
    throw new HttpsError("failed-precondition","The stage changed. Reload the selection file and try again.");
-  if(entryProcessing(s.get("status")))
-   throw new HttpsError("failed-precondition","Complete account processing before eligibility screening.");
+  if(typeof r.data?.eligible!=="boolean")err("Choose an eligibility outcome.");
   if(eligible&&(!Number.isFinite(s.get("gpa"))||s.get("gpa")<2.5))
    throw new HttpsError("failed-precondition","Verify an unweighted GPA of at least 2.5 before approving eligibility.");
   const status=s.get("status"),notes=str(r.data?.notes,1000);
-  const next=eligible?(status==="finalist"?"finalist":"under_review"):"screening";
+  if(!eligible&&notes.length<5)err("Record the reason for ineligibility.");
+   const next=eligible?(entryProcessing(status)?status:status==="finalist"?"finalist":"under_review"):"not_selected";
   tx.update(ref,{verifiedEligibility:eligible,eligibilityNote:notes,status:next,lastUpdatedAt:stamp(),
-   ...(next==="screening"?{finalistAt:null}:{})});
+   ...(!eligible?{decision:"decline",decisionMethod:"ineligible",decisionFromStatus:status,decidedBy:r.auth.uid,selectedAt:null,publicId:null,founderNote:""}:{})});
   tx.create(db.collection("auditLogs").doc(),{action:"eligibility_review",entryId:id,actorUid:r.auth.uid,at:stamp(),
    eligible,fromStatus:status,toStatus:next});
+   if(!eligible&&mailEnabled.value()==="true"&&s.get("applicantEmail"))tx.create(db.collection("mail").doc(),{to:[s.get("applicantEmail")],createdAt:stamp(),message:{subject:"Beacon Scholars: Eligibility Decision",text:"Thank you for your Beacon Scholars submission. Following eligibility review, your entry does not meet the program eligibility requirements and will not proceed this cycle. Please contact Beacon if you believe this decision was made in error."}});
  });
  return {ok:true};
 });
@@ -788,7 +789,7 @@ exports.moveSelectionStage=onCall(opts,async r=>{
   if(entry.status!==from)throw new HttpsError("failed-precondition","The stage changed. Reload the selection file and try again.");
   const finalized=from==="selected"||from==="not_selected";
   const formerStage=from==="selected"?"finalist":
-   reviewStages.includes(entry.decisionFromStatus)?entry.decisionFromStatus:entry.verifiedEligibility?"under_review":"screening";
+   entry.decisionFromStatus==="submitted"?"processing":reviewStages.includes(entry.decisionFromStatus)?entry.decisionFromStatus:entry.verifiedEligibility?"under_review":"screening";
   if(entryProcessing(from))throw new HttpsError("failed-precondition","Use the student account panel to complete Processing.");
   const step=reviewStages.indexOf(to)-reviewStages.indexOf(from);
   if(finalized){
@@ -804,7 +805,7 @@ exports.moveSelectionStage=onCall(opts,async r=>{
   if(to==="finalist")changes.finalistAt=entry.finalistAt||stamp();
   if(to!=="finalist")changes.finalistAt=null;
   if(to==="screening"||to==="processing")changes.verifiedEligibility=false;
-  if(finalized)Object.assign(changes,{decision:null,decisionMethod:null,decisionFromStatus:null,
+  if(finalized)Object.assign(changes,{decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,
    decidedBy:null,selectedAt:null,publicId:null,scholarAccepted:false,publicityConsent:false});
   if(from==="selected"){
    const lock=db.collection("programSettings").doc(entry.cycle||cycle);
@@ -958,7 +959,9 @@ exports.finalizeDecision=onCall(opts,async r=>{
  if(!id||id.includes("/"))err("Choose an entry.");
  if(!["select","decline"].includes(decision))err("Invalid decision.");
  const method=r.data?.reviewMethod??"committee";
- if(!["committee","founder"].includes(method))err("Choose a review method.");
+ if(!["committee","founder","override"].includes(method))err("Choose a review method.");
+ const overrideReason=str(r.data?.overrideReason,1000);
+ if(method==="override"&&overrideReason.length<5)err("Provide a reason for the decision override.");
  const entry=db.collection("entries").doc(id);
  return db.runTransaction(async tx=>{
   const snap=await tx.get(entry);
@@ -972,8 +975,9 @@ exports.finalizeDecision=onCall(opts,async r=>{
   ]);
   if(recusal.exists)throw new HttpsError("permission-denied","You recused yourself from this entry.");
   const mine=votes.docs.find(vote=>vote.id===r.auth.uid)?.data()||null;
-  const [blocker]=decisionBlockers(d,decision,votes,mine,method);
-  if(blocker)throw new HttpsError("failed-precondition",blocker);
+  const blockers=decisionBlockers(d,decision,votes,mine,method==="override"?(votes.size<3?"founder":"committee"):method);
+   if(method!=="override"&&blockers.length)throw new HttpsError("failed-precondition",blockers[0]);
+   if(method==="override"&&decision==="select"&&(!d.verifiedEligibility||(d.ageBand!=="adult"&&d.guardianStatus!=="verified")))throw new HttpsError("failed-precondition","Selection overrides still require verified eligibility and applicable guardian consent.");
   const selected=decision==="select",entryCycle=d.cycle||cycle;
   if(selected&&entryCycle===cycle){
    const lock=intakeRef;
@@ -984,10 +988,10 @@ exports.finalizeDecision=onCall(opts,async r=>{
    tx.set(lock,{scholarRosterVersion:admin.firestore.FieldValue.increment(1)},{merge:true});
   }
   const publicId=selected?"BCN-"+entryCycle+"-"+id.slice(0,8).toUpperCase():null;
-  tx.update(entry,{status:selected?"selected":"not_selected",decision,decisionFromStatus:d.status,decisionMethod:method,decidedBy:r.auth.uid,
+  tx.update(entry,{status:selected?"selected":"not_selected",decision,decisionFromStatus:d.status,decisionMethod:method,decisionOverrideReason:method==="override"?overrideReason:null,decidedBy:r.auth.uid,
    selectedAt:selected?stamp():null,publicId,founderNote:selected?note:"",lastUpdatedAt:stamp()});
   tx.create(db.collection("auditLogs").doc(),{
-   action:"decision_finalized",entryId:id,actorUid:r.auth.uid,at:stamp(),decision,decisionMethod:method,reviewCount:votes.size
+   action:"decision_finalized",entryId:id,actorUid:r.auth.uid,at:stamp(),decision,decisionMethod:method,reviewCount:votes.size,overrideReason:method==="override"?overrideReason:null,overriddenRequirements:method==="override"?blockers:[]
   });
   if(mailEnabled.value()==="true"&&d.applicantEmail){
    tx.create(db.collection("mail").doc(),{to:[d.applicantEmail],createdAt:stamp(),message:{
