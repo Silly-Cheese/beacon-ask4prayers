@@ -1587,7 +1587,7 @@ function renderSelectionStages(entry){
   actions.append(button);
  };
  if(entry.status==="selected"||entry.status==="not_selected"){
-  const previous=entry.status==="selected"?"finalist":entry.decisionFromStatus||(entry.verifiedEligibility?"under_review":"screening");
+  const previous=entry.status==="selected"?"finalist":entry.decisionFromStatus==="submitted"?"processing":entry.decisionFromStatus||(entry.verifiedEligibility?"under_review":"screening");
   const {field,input}=reviewField("Reason for reopening","Explain why this decision needs another review",2,600);
   panel.append(el("p",entry.status==="selected"
    ?"Reopening returns this student to Finalist and removes the active Scholar ID and Passport access until a new decision is recorded."
@@ -1753,7 +1753,7 @@ async function openReview(entryId,section="overview"){
   core.append(workspaceFacts([
    ["School",d.school||"—"],["Reported GPA",d.gpa??"Not reported"],["Committee reviews",reviewSummary],["Entry ID",d.entryId]
   ]));
-  if(d.decisionMethod)core.append(infoRow("Decision method",d.decisionMethod==="founder"?"Founder review":"Committee review"));
+  if(d.decisionMethod)core.append(infoRow("Decision method",({founder:"Founder review",committee:"Committee review",override:"Administrative override",ineligible:"Ineligible — automatic decline"}[d.decisionMethod]||d.decisionMethod)));
   const overview=el("div",undefined,"workspace-stack");
   overview.id="review-overview";
   const closed=selectionFilesClosed(d.status);
@@ -2000,8 +2000,8 @@ async function openReview(entryId,section="overview"){
    for(const key of ["character","perseverance","service","leadership","potential"])scores[key]=Number(f.get(key));
    await action("recordReview",{entryId,scores,recommend:f.get("recommend"),notes:f.get("notes")},entryId);
   });
-  if(d.accountProcessing?.processing)control.append(el("p","Evaluations open after Processing is complete.","help"));
-  else control.append(reviewForm);
+  if(d.accountProcessing?.processing)control.append(el("p","Processing is still outstanding. Evaluate the information currently available; you may revise your evaluation later.","help"));
+   control.append(reviewForm);
   const recusal=el("details",undefined,"workspace-subsection");
   const {field:conflictField,input:conflict}=reviewField("Reason for recusal","Describe the conflict of interest",2,400);
   const recuse=el("button","Recuse myself from this entry","btn btn-outline");
@@ -2020,28 +2020,27 @@ async function openReview(entryId,section="overview"){
    if(d.myReview.notes)prior.append(el("p",d.myReview.notes));
    files.append(prior);
   }
-  if(d.canManage&&!closed&&!d.accountProcessing?.processing){
+  if(!closed){
    const adminTools=el("div",undefined,"workspace-columns");
    adminTools.id="review-admin-actions";
    const eligibility=workspaceCard("Eligibility");
    const {field:noteField,input:note}=reviewField("Verification notes","Record how eligibility was verified",3,1000,d.eligibilityNote||"");
    const eligibilityActions=el("div",undefined,"workspace-actions");
-   const eligibilityChoices=d.selectionStages
-    ?d.status==="screening"?[["Verify and advance to committee review",true]]:d.status==="submitted"?[]:[["Confirm eligibility",true]]
-    :[["Mark eligible",true],["Return to screening",false]];
-   if(!eligibilityChoices.length)eligibility.append(el("p","Start eligibility screening to verify this file.","help"));
+   const eligibilityChoices=d.canManage?[[d.status==="screening"?"Verify and advance to committee review":"Confirm eligibility",true],["Not eligible — decline application",false]]:[];
+   if(!d.canManage)eligibility.append(el("p",d.verifiedEligibility?"Eligibility verified.":"Eligibility not yet verified. Only administrators can record eligibility decisions.","help"));
    for(const [label,eligible] of eligibilityChoices){
     const btn=el("button",label,"btn btn-outline");btn.type="button";
-    btn.onclick=()=>action("setEligibility",{entryId,fromStatus:d.status,eligible,notes:note.value},entryId);
+    btn.onclick=()=>{if(!eligible){if(note.value.trim().length<5)return notify("Enter the reason for ineligibility.");if(!confirm("Mark "+d.studentName+" ineligible and immediately decline this entry?"))return;}action("setEligibility",{entryId,fromStatus:d.status,eligible,notes:note.value},entryId);};
     eligibilityActions.append(btn);
    }
-   eligibility.append(noteField,eligibilityActions);
+   if(d.canManage)eligibility.append(noteField,eligibilityActions);
    const decisionCard=workspaceCard("Final decision",founderReview
     ?"Founder review is available while fewer than three evaluations are on file. Your saved recommendation must match the decision."
     :"Committee review requires three to five evaluations and two favorable recommendations for selection.");
    const {field:founderField,input:founder}=reviewField("Founder’s note (optional)","Write a message for the recognition letter",3,3400,d.founderNote||"");
-   decisionCard.append(founderField);
-   for(const [label,decision] of [["Approve Beacon Scholar","select"],["Finalize as not selected","decline"]]){
+   if(d.canManage)decisionCard.append(founderField);
+   else decisionCard.append(el("p","Final decisions and overrides require administrator access. You can save your recommendation under Evaluation.","help"));
+   if(d.canManage)for(const [label,decision] of [["Approve Beacon Scholar","select"],["Finalize as not selected","decline"]]){
     const outcome=el("div",undefined,"committee-outcome");
     const reasons=d.decisionReadiness?.[decision]||[
      !d.verifiedEligibility?"Verify eligibility first.":null,
@@ -2060,7 +2059,14 @@ async function openReview(entryId,section="overview"){
      if(confirm("Finalize this decision for "+d.studentName+" through "+method+"? This records the decision in the student’s dashboard."))
       await action("finalizeDecision",{entryId,fromStatus:d.status,decision,founderNote:founder.value,reviewMethod:founderReview?"founder":"committee"},entryId);
     };
-    outcome.append(button);decisionCard.append(outcome);
+    outcome.append(button);
+     if(reasons.length){
+      const override=el("button",decision==="select"?"Override procedural requirements & select":"Override requirements & decline","btn btn-outline");override.type="button";
+      override.disabled=decision==="select"&&(!d.verifiedEligibility||(d.ageBand!=="adult"&&d.guardianStatus!=="verified"));
+      override.onclick=async()=>{const reason=prompt("Explain why this decision should override the outstanding requirements. This reason is recorded in the audit log.");if(reason===null)return;if(reason.trim().length<5)return notify("Provide a reason for the override.");if(confirm("Override the listed requirements and finalize "+d.studentName+" as "+(decision==="select"?"selected":"not selected")+"?"))await action("finalizeDecision",{entryId,fromStatus:d.status,decision,founderNote:founder.value,reviewMethod:"override",overrideReason:reason},entryId);};
+      outcome.append(override);
+     }
+     decisionCard.append(outcome);
    }
    adminTools.append(eligibility,decisionCard);
    files.append(adminTools);
