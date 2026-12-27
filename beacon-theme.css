@@ -796,3 +796,90 @@ input::placeholder,textarea::placeholder{color:#938577}
  #print-document .landscape-certificate .certificate-signature p,#print-document .landscape-certificate .certificate-record p{font-size:8.5pt;line-height:1.3;margin:0}
  #print-document .landscape-certificate .certificate-record strong{display:block;font-size:10pt;line-height:1.35}
 }
+
+
+/* Formal award correspondence: paper-white, restrained gold detailing and
+   the same four-point Beacon mark and wordmark used throughout the website. */
+.paper-document.award-letter{font-family:Georgia,"Times New Roman",serif;color:#231d17;background:#fffefb;border:1px solid #cfbea3;border-top:5px solid #a38656;border-radius:0;padding:38px 44px;max-width:800px;line-height:1.45}
+.award-letter-packet{max-width:800px;margin:0 auto}
+.award-stationery{margin-bottom:22px}
+.award-letterhead{display:flex;justify-content:space-between;align-items:center;gap:24px;padding-bottom:15px;border-bottom:3px double #a88b5c}
+.award-brand{display:flex;align-items:center;gap:12px;min-width:0}
+.award-brand-mark{width:52px;height:52px;flex:0 0 52px;border:1.4px solid #9b7e4f;border-radius:50%;display:grid;place-items:center;font:32px/1 Georgia,serif;color:#9b7e4f;background:#fffdf7}
+.award-wordmark{display:flex;flex-direction:column;gap:5px;line-height:1}
+.award-wordmark strong{font:700 24px/1 Georgia,serif;letter-spacing:.15em;color:#221d17}
+.award-wordmark span{font:700 10px/1.15 system-ui,sans-serif;letter-spacing:.43em;color:#806744}
+.award-issuer{text-align:right;border-left:1px solid #d2c4ab;padding-left:18px;display:flex;flex-direction:column;gap:5px}
+.award-issuer strong{font:700 12px/1.2 system-ui,sans-serif;letter-spacing:.13em;color:#806744}
+.award-issuer span{font:italic 13px/1.3 Georgia,serif;color:#443b2e}
+.award-identity{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:10px;font:700 9px/1.35 system-ui,sans-serif;letter-spacing:.13em;color:#806744}
+.award-letter-title{margin-bottom:18px}
+.award-letter .award-letter-title h2{font:500 36px/1.06 Georgia,serif;color:#272017;letter-spacing:-.035em;margin:0 0 5px}
+.award-letter .award-letter-subtitle{font:italic 16px/1.3 Georgia,serif;color:#775c37;margin:0}
+.award-letter .award-letter-body p{font:400 14px/1.54 Georgia,serif;color:#2b231a;margin:0 0 11px;white-space:normal;overflow-wrap:anywhere}
+.award-letter .award-letter-body .award-salutation{font-weight:700;margin-bottom:10px}
+.award-financial-notice{background:#faf6ed;border-left:2px solid #a88b5c;padding:9px 12px;margin:12px 0 16px;break-inside:avoid}
+.award-financial-notice strong{display:block;font:700 10px/1.3 system-ui,sans-serif;color:#7d6240;letter-spacing:.04em;margin-bottom:4px}
+.award-letter .award-financial-notice p{font:400 12px/1.42 Georgia,serif;color:#3b3125;margin:0}
+.award-signature-block{margin-top:12px;break-inside:avoid;page-break-inside:avoid}
+.award-letter p.award-signoff{font:400 14px/1.35 Georgia,serif;margin:0 0 7px;color:#2b231a}
+.award-signature-name{font:italic 30px/1.1 Georgia,serif;color:#34291d;letter-spacing:-.045em;margin-bottom:3px}
+.award-signature-printed{font:700 12px/1.35 system-ui,sans-serif;color:#221e18}
+.award-signature-role{font:400 11px/1.35 system-ui,sans-serif;color:#78684f}
+.award-document-footer{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-top:10px;margin-top:18px;border-top:1px solid #b7a07d;break-inside:avoid;page-break-inside:avoid}
+.award-footer-brand,.award-reference{display:flex;flex-direction:column;gap:3px}
+.award-footer-brand strong{font:700 10px/1.2 system-ui,sans-serif;color:#806744;letter-spacing:.14em}
+.award-footer-brand span{font:400 10px/1.3 system-ui,sans-serif;color:#5c5042}
+.award-reference{text-align:right}
+.award-reference span{font:700 8px/1.2 system-ui,sans-serif;color:#806744;letter-spacing:.09em}
+.award-reference strong{font:700 11px/1.2 system-ui,sans-serif;color:#30251a;overflow-wrap:anywhere}
+.award-letter .award-test-notice{font:700 9px/1.25 system-ui,sans-serif;color:#a12b2b!important;margin:0 0 7px}
+.award-personal-message{font:400 15px/1.6 Georgia,serif;color:#2b231a;white-space:pre-wrap;overflow-wrap:anywhere;margin:20px 0 24px}
+@media(max-width:620px){
+ .paper-document.award-letter{padding:24px 20px}
+ .award-letterhead{gap:10px}
+ .award-brand-mark{width:39px;height:39px;flex-basis:39px;font-size:25px}
+ .award-wordmark strong{font-size:17px}
+ .award-wordmark span{font-size:7px}
+ .award-issuer{padding-left:9px}
+ .award-issuer strong{font-size:9px}
+ .award-issuer span{font-size:11px}
+ .award-identity{font-size:8px}
+ .award-letter .award-letter-title h2{font-size:30px}
+}
+@media print{
+ #print-document .award-letter-packet{margin:0;max-width:none}
+ #print-document .paper-document.award-letter{margin:0;max-width:none;padding:0;border:0;background:white;color:#211b16;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ #print-document .award-letter .award-stationery{margin-bottom:.12in;break-inside:avoid}
+ #print-document .award-letter .award-letterhead{gap:.22in;padding-bottom:.09in;border-bottom:2.5pt double #a88b5c}
+ #print-document .award-letter .award-brand{gap:.10in}
+ #print-document .award-letter .award-brand-mark{width:.51in;height:.51in;flex-basis:.51in;font-size:24pt}
+ #print-document .award-letter .award-wordmark{gap:3pt}
+ #print-document .award-letter .award-wordmark strong{font-size:18pt}
+ #print-document .award-letter .award-wordmark span{font-size:7.5pt}
+ #print-document .award-letter .award-issuer{padding-left:.17in;gap:3pt}
+ #print-document .award-letter .award-issuer strong{font-size:9pt}
+ #print-document .award-letter .award-issuer span{font-size:9pt}
+ #print-document .award-letter .award-identity{padding-top:.075in;font-size:7.5pt}
+ #print-document .award-letter .award-letter-title{margin-bottom:.11in;break-inside:avoid;break-after:avoid}
+ #print-document .award-letter .award-letter-title h2{font-size:27pt;line-height:1.06;margin:0 0 .045in}
+ #print-document .award-letter .award-letter-subtitle{font-size:11.5pt;line-height:1.25;margin:0;color:#775c37}
+ #print-document .award-letter .award-letter-body p{font-family:"Times New Roman",Times,"Liberation Serif",serif;font-size:11pt;line-height:1.30;margin:0 0 .065in;orphans:3;widows:3}
+ #print-document .award-letter .award-letter-body .award-salutation{margin-bottom:.07in}
+ #print-document .award-letter[data-compact="true"] .award-letter-body p{line-height:1.25;margin-bottom:.055in}
+ #print-document .award-letter .award-financial-notice{padding:.065in .11in;margin:.08in 0 .10in;background:#faf6ed}
+ #print-document .award-letter .award-financial-notice strong{font-size:8pt;margin-bottom:.035in}
+ #print-document .award-letter .award-financial-notice p{font-family:"Times New Roman",Times,"Liberation Serif",serif;font-size:9.5pt;line-height:1.30;margin:0}
+ #print-document .award-letter .award-signature-block{margin-top:.10in;break-inside:avoid;page-break-inside:avoid}
+ #print-document .award-letter .award-signoff{font-size:10.5pt;line-height:1.3;margin:0 0 .055in}
+ #print-document .award-letter .award-signature-name{font-size:22pt;line-height:1.06;margin-bottom:.025in}
+ #print-document .award-letter .award-signature-printed,#print-document .award-letter .award-signature-role{font-size:8.5pt;line-height:1.3}
+ #print-document .award-letter .award-document-footer{margin-top:.11in;padding-top:.075in;gap:.16in}
+ #print-document .award-letter .award-footer-brand strong{font-size:7.5pt}
+ #print-document .award-letter .award-footer-brand span{font-size:7.5pt}
+ #print-document .award-letter .award-reference span{font-size:6.5pt}
+ #print-document .award-letter .award-reference strong{font-size:8pt}
+ #print-document .award-letter .award-test-notice{font-size:8pt;line-height:1.2;margin:0 0 .06in}
+ #print-document .award-personal-page{break-before:page;page-break-before:always}
+ #print-document .award-personal-message{font-size:11.5pt;line-height:1.52;margin:.17in 0 .25in;orphans:3;widows:3}
+}

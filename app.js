@@ -719,13 +719,13 @@ function nominationFollowUpPanel(entry,root){
 
 function infoRow(label,value){const p=el("p");const b=el("strong",label+": ");p.append(b,document.createTextNode(String(value||"—")));return p;}
 function printDocument(sheet){
- const area=$("print-document"),landscape=sheet.classList.contains("landscape-certificate");
+ const area=$("print-document"),landscape=sheet.classList.contains("landscape-certificate"),award=sheet.classList.contains("award-letter")||sheet.classList.contains("award-letter-packet");
  area.replaceChildren(sheet.cloneNode(true));
  // Use physical dimensions for the certificate and isolate it from the site's flowing layout.
  document.getElementById("beacon-print-page-style")?.remove();
  document.body.classList.toggle("beacon-certificate-print",landscape);
  const pageStyle=el("style");pageStyle.id="beacon-print-page-style";
- pageStyle.textContent=landscape?"@page { size: letter landscape; margin: .4in; }":"@page { size: letter portrait; margin: .7in .8in; }";
+ pageStyle.textContent=landscape?"@page { size: letter landscape; margin: .4in; }":award?"@page { size: letter portrait; margin: .5in .65in; }":"@page { size: letter portrait; margin: .7in .8in; }";
  document.head.append(pageStyle);
  const clear=()=>{area.replaceChildren();pageStyle.remove();document.body.classList.remove("beacon-certificate-print");};
  window.addEventListener("afterprint",clear,{once:true});
@@ -748,20 +748,68 @@ function studentLetter(title,name,paragraphs,closing,footer){
  );
  return sheet;
 }
+function awardLetterhead(cycle,continuation=false){
+ const masthead=el("header",undefined,"award-letterhead");
+ const brand=el("div",undefined,"award-brand");
+ const mark=el("span","✦","award-brand-mark");mark.setAttribute("aria-hidden","true");
+ const wordmark=el("div",undefined,"award-wordmark");
+ wordmark.append(el("strong","BEACON"),el("span","SCHOLARS"));
+ brand.append(mark,wordmark);
+ const issuer=el("div",undefined,"award-issuer");
+ issuer.append(el("strong","LUMEN FOUNDATION"),el("span","From the Founder"));
+ masthead.append(brand,issuer);
+ const identity=el("div",undefined,"award-identity");
+ identity.append(el("span",continuation?"PERSONAL MESSAGE FROM THE FOUNDER":"OFFICIAL LETTER OF RECOGNITION"),el("span","CLASS OF "+cycle));
+ const heading=el("div",undefined,"award-stationery");
+ heading.append(masthead,identity);return heading;
+}
+function awardLetterFooter(record){
+ const footer=el("footer",undefined,"award-document-footer");
+ const identity=el("div",undefined,"award-footer-brand");
+ identity.append(el("strong","BEACON SCHOLARS"),el("span","Lumen Foundation  ·  beacon.ask4prayers.com"));
+ const reference=el("div",undefined,"award-reference");
+ reference.append(el("span","OFFICIAL RECOGNITION ID"),el("strong",record.publicId||""));
+ footer.append(identity,reference);return footer;
+}
+function awardSignature(){
+ const closing=el("div",undefined,"award-signature-block");
+ closing.append(el("p","With sincere congratulations and every good wish for your future,","award-signoff"),el("div","Christopher Shelley","award-signature-name"),el("div","Christopher Shelley","award-signature-printed"),el("div","Founder, Beacon Scholars  ·  Lumen Foundation","award-signature-role"));return closing;
+}
 function congratulationsLetter(record){
+ const letter=el("article",undefined,"paper-document student-letter award-letter");
+ const name=record.recognitionName||record.studentName;
+ if(record.isTest||String(name||"").length>65)letter.dataset.compact="true";
+ letter.append(awardLetterhead(record.cycle));
+ if(record.isTest)letter.append(el("p","TEST DOCUMENT — NOT VALID FOR OFFICIAL RECOGNITION","award-test-notice"));
+ const title=el("div",undefined,"award-letter-title");
+ title.append(el("h2","Your character paid off."),el("p","You have been selected as a Beacon Scholar.","award-letter-subtitle"));
+ letter.append(title);
+ const body=el("div",undefined,"award-letter-body");
  const paragraphs=[
-  "Your character paid off. On behalf of Beacon Scholars and Lumen Foundation, it is my great honor to congratulate you on being selected as a Beacon Scholar for the Class of "+record.cycle+". Among the students considered, you stood out not simply for what you have accomplished, but for the person you are becoming.",
-  "Recognition like this begins long before a certificate is printed or a name is announced. It begins in the choices you make when nobody is watching: choosing kindness when it costs you something, persevering when giving up would be easier, and using what you have to make someone else's life better. Those choices have mattered. They were noticed, and they deserve to be celebrated.",
-  "Let this distinction serve as a reminder that character is never wasted. The difference you make may not always be visible to you, but your integrity, compassion, perseverance, and potential are worth recognizing. The honor is not the end of your story; it is an invitation to continue living the kind of life that earned it."
- ];
- if(record.founderNote)paragraphs.push(record.founderNote);
- paragraphs.push("At this time, Beacon Scholars is an honorary recognition and carries no monetary award. Financial compensation or other monetary benefits may become possible in the future if funding and program arrangements permit. This is a possibility only, not a promise, guarantee, commitment, or entitlement to future compensation.");
- paragraphs.push("Congratulations, Beacon Scholar. Be proud of what this recognition represents, and never lose sight of the character that brought you here.");
- const footer=["Official Beacon Scholar Recognition",record.publicId].filter(Boolean).join(" · ");
- const letter=studentLetter("Your character paid off.",record.recognitionName||record.studentName,paragraphs,"With sincere congratulations and every good wish for your future,",footer);
- letter.classList.add("award-letter");
- if(record.isTest)letter.prepend(el("p","TEST DOCUMENT — NOT VALID FOR OFFICIAL RECOGNITION","paper-kicker"));
- return letter;
+  "It is a genuine privilege to tell you that you have been selected as a Beacon Scholar for the Class of {cycle}. On behalf of Beacon Scholars and the Lumen Foundation, I congratulate you. Of all the things you could be recognized for at this point in your life, I hope it means something especially personal that this recognition is about your character.",
+  "There are accomplishments we can write on a résumé and achievements we can put a number beside. Character is different. It is built quietly, in the decisions that do not come with an audience: how you treat people when you have nothing to gain, how you respond when things do not go your way, and what you choose to do when doing the right thing is inconvenient. Those choices are not always rewarded immediately. Sometimes, it can feel as though nobody notices at all.",
+  "That is precisely why this recognition matters. Beacon Scholars exists because the qualities that make someone a remarkable person deserve to be celebrated just as much as the accomplishments that make someone a remarkable student. Your selection is our way of saying that what you bring to the world matters, and that there is real value in the kind of person you are becoming.",
+  "You may not fully understand the influence you have yet. A little kindness can stay with someone for years. A moment of integrity can restore someone's trust. Your willingness to keep going may give someone else the courage to do the same. The most lasting things you do in life may never appear on a transcript, but that does not make them any less significant.",
+  "So, when you look at your certificate, I hope you see something more than your name and a title. Let it remind you, especially on the days when your efforts feel unnoticed, that the quiet work of becoming a good person is worth doing. You have earned this recognition. Carry it with gratitude, not because you now have something to prove, but because you have something meaningful to continue.",
+  "Congratulations, Beacon Scholar. I hope you are proud of yourself today, and I hope that years from now, this letter still reminds you that your character made a difference. Keep choosing to be someone whose presence makes the world a little better."
+];
+ paragraphs[0]=paragraphs[0].replace("{cycle}",String(record.cycle));
+ body.append(el("p","Dear "+name+",","award-salutation"),...paragraphs.map(p=>el("p",p)));
+ // The legal clarification is clearly distinguished from the congratulatory message.
+ const terms=el("aside",undefined,"award-financial-notice");
+ terms.append(el("strong","A note about this recognition"),el("p","Beacon Scholars is presently an honorary recognition. There is no monetary award at this time. In the future, financial compensation or other monetary benefits may become possible if funding and program arrangements permit. This is only a possibility and is not a promise, guarantee, commitment, or entitlement to future payment."));
+ letter.append(body,terms,awardSignature(),awardLetterFooter(record));
+ // An optional founder message receives its own branded sheet, so the official letter
+ // never needs to squeeze the student's personal note into its main page.
+ const note=String(record.founderNote||"").trim();
+ if(!note)return letter;
+ const packet=el("div",undefined,"award-letter-packet");
+ const personal=el("article",undefined,"paper-document student-letter award-letter award-personal-page");
+ personal.append(awardLetterhead(record.cycle,true));
+ if(record.isTest)personal.append(el("p","TEST DOCUMENT — NOT VALID FOR OFFICIAL RECOGNITION","award-test-notice"));
+ const personalTitle=el("div",undefined,"award-letter-title");
+ personalTitle.append(el("h2","A personal note to you."),el("p","Dear "+name+",","award-letter-subtitle"));
+ personal.append(personalTitle,el("div",note,"award-personal-message"),awardSignature(),awardLetterFooter(record));packet.append(letter,personal);return packet;
 }
 function recognitionCertificate(record){
  const certificate=el("section",undefined,"paper-document cert landscape-certificate");
