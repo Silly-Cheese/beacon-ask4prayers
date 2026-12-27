@@ -719,14 +719,15 @@ function nominationFollowUpPanel(entry,root){
 
 function infoRow(label,value){const p=el("p");const b=el("strong",label+": ");p.append(b,document.createTextNode(String(value||"—")));return p;}
 function printDocument(sheet){
- const area=$("print-document");
+ const area=$("print-document"),landscape=sheet.classList.contains("landscape-certificate");
  area.replaceChildren(sheet.cloneNode(true));
- // Set the actual paper orientation just for this job, and restore portrait afterward.
+ // Use physical dimensions for the certificate and isolate it from the site's flowing layout.
  document.getElementById("beacon-print-page-style")?.remove();
+ document.body.classList.toggle("beacon-certificate-print",landscape);
  const pageStyle=el("style");pageStyle.id="beacon-print-page-style";
- pageStyle.textContent=sheet.classList.contains("landscape-certificate")?"@page { size: letter landscape; margin: .38in; }":"@page { size: letter portrait; margin: .7in .8in; }";
+ pageStyle.textContent=landscape?"@page { size: letter landscape; margin: .4in; }":"@page { size: letter portrait; margin: .7in .8in; }";
  document.head.append(pageStyle);
- const clear=()=>{area.replaceChildren();pageStyle.remove();};
+ const clear=()=>{area.replaceChildren();pageStyle.remove();document.body.classList.remove("beacon-certificate-print");};
  window.addEventListener("afterprint",clear,{once:true});
  try{window.print();}
  catch(error){window.removeEventListener("afterprint",clear);clear();throw error;}
@@ -772,7 +773,12 @@ function recognitionCertificate(record){
  const title=el("div",undefined,"certificate-title");
  title.append(el("div","CERTIFICATE OF RECOGNITION","certificate-kicker"),el("h2","Beacon Scholar"));
  const award=el("div",undefined,"certificate-award");
- award.append(el("p","This distinction is proudly conferred upon","certificate-presentation"),el("h3",record.recognitionName||record.studentName,"certificate-recipient"),el("div",undefined,"certificate-name-rule"),el("p","In recognition of exceptional character, integrity, compassion, perseverance, and the promise of a life devoted to making a meaningful difference.","certificate-description"),el("p","Class of "+record.cycle,"certificate-class"));
+ const name=String(record.recognitionName||record.studentName||"").trim();
+ const recipient=el("h3",name,"certificate-recipient");
+ // Keep exceptionally long or wide names inside the reserved two-line name area.
+ const nameLength=Array.from(name).length;
+ recipient.dataset.nameSize=nameLength>84?"extra-long":nameLength>48?"long":nameLength>28?"medium":"standard";
+ award.append(el("p","This distinction is proudly conferred upon","certificate-presentation"),recipient,el("div",undefined,"certificate-name-rule"),el("p","In recognition of exceptional character, integrity, compassion, perseverance, and the promise of a life devoted to making a meaningful difference.","certificate-description"),el("p","Class of "+record.cycle,"certificate-class"));
  const footer=el("footer",undefined,"certificate-footer");
  const signature=el("div",undefined,"certificate-signature");
  signature.append(el("div","Christopher Shelley","signature"),el("div",undefined,"certificate-signature-rule"),el("p","Founder, Beacon Scholars"));

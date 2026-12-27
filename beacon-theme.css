@@ -762,17 +762,37 @@ input::placeholder,textarea::placeholder{color:#938577}
  #print-document .award-letter h2{font-size:28pt;line-height:1.12;margin:0 0 .18in}
  #print-document .award-letter p{font-size:11pt;line-height:1.43;margin-bottom:.12in}
  #print-document .award-letter .letter-closing{margin-top:.18in}
- #print-document .landscape-certificate{box-sizing:border-box;max-width:none;width:100%;height:7.55in;aspect-ratio:auto;margin:0;border:6pt double #927344;padding:.12in;background:white;color:#241e16;break-inside:avoid;page-break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}
- #print-document .landscape-certificate .certificate-inner{padding:.26in .45in .23in}
+ /* One US Letter landscape page. The 10.2in × 7.7in printable area
+    has deliberate extra clearance around this 9.95in × 7.2in frame.
+    Absolute, bounded sections avoid Chromium flex fragmentation across pages. */
+ html:has(body.beacon-certificate-print),body.beacon-certificate-print{margin:0!important;padding:0!important;min-height:0!important;height:auto!important}
+ body.beacon-certificate-print #print-document{display:block!important;box-sizing:border-box;width:9.95in;height:7.2in;max-width:9.95in;max-height:7.2in;margin:0 auto;padding:0;break-inside:avoid;page-break-inside:avoid}
+ #print-document .landscape-certificate{display:block;position:relative;box-sizing:border-box;width:9.95in;height:7.2in;min-height:0;max-width:none;aspect-ratio:auto;margin:0;border:6pt double #927344;padding:.12in;background:white;color:#241e16;break-inside:avoid;page-break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ #print-document .landscape-certificate .certificate-inner{display:block;position:absolute;inset:.2in;width:auto;height:auto;margin:0;padding:0;min-height:0}
+ #print-document .landscape-certificate .certificate-inner::before,#print-document .landscape-certificate .certificate-inner::after{font-size:23pt;top:.16in}
+ #print-document .landscape-certificate .certificate-inner::before{left:.16in}
+ #print-document .landscape-certificate .certificate-inner::after{right:.16in}
+ #print-document .landscape-certificate .certificate-issuer,#print-document .landscape-certificate .certificate-title,#print-document .landscape-certificate .certificate-award{position:absolute;left:.38in;right:.38in;width:auto;margin:0;padding:0}
+ #print-document .landscape-certificate .certificate-issuer{top:.3in}
  #print-document .landscape-certificate .certificate-foundation{font-size:10pt}
- #print-document .landscape-certificate .certificate-brand{font-size:17pt}
- #print-document .landscape-certificate .certificate-title h2{font-size:41pt}
- #print-document .landscape-certificate .certificate-recipient{font-size:40pt;line-height:1.07}
- #print-document .landscape-certificate .certificate-description{font-size:14pt}
- #print-document .landscape-certificate .certificate-footer{margin-top:.1in;grid-template-columns:minmax(0,1fr) .86in minmax(0,1fr);gap:.38in}
- #print-document .landscape-certificate .certificate-seal{width:.86in;height:.86in;border-width:3pt}
- #print-document .landscape-certificate .certificate-seal-star{font-size:26pt}
- #print-document .landscape-certificate .certificate-signature .signature{font-size:18pt}
- #print-document .landscape-certificate .certificate-signature p,#print-document .landscape-certificate .certificate-record p{font-size:8.5pt}
- #print-document .landscape-certificate .certificate-record strong{font-size:10pt}
+ #print-document .landscape-certificate .certificate-brand{font-size:17pt;margin-top:.08in}
+ #print-document .landscape-certificate .certificate-test{font-size:8pt;margin:.06in 0 0}
+ #print-document .landscape-certificate .certificate-title{top:1.18in}
+ #print-document .landscape-certificate .certificate-kicker{font-size:10pt;margin:0}
+ #print-document .landscape-certificate .certificate-title h2{font-size:38pt;line-height:1.05;margin:.08in 0 0}
+ #print-document .landscape-certificate .certificate-award{top:2.29in}
+ #print-document .landscape-certificate .certificate-presentation{font-size:13pt;line-height:1.15;margin:0 0 .09in}
+ #print-document .landscape-certificate .certificate-recipient{display:flex;align-items:center;justify-content:center;min-height:.79in;max-width:100%;font-size:37pt;line-height:1.05;margin:0;overflow-wrap:anywhere}
+ #print-document .landscape-certificate .certificate-recipient[data-name-size="medium"]{font-size:31pt}
+ #print-document .landscape-certificate .certificate-recipient[data-name-size="long"]{font-size:25pt}
+ #print-document .landscape-certificate .certificate-recipient[data-name-size="extra-long"]{font-size:19pt}
+ #print-document .landscape-certificate .certificate-name-rule{width:72%;margin:.06in auto .11in}
+ #print-document .landscape-certificate .certificate-description{font-size:13pt;line-height:1.31;max-width:61ch;margin:0 auto}
+ #print-document .landscape-certificate .certificate-class{font-size:10pt;line-height:1.25;margin:.12in 0 0}
+ #print-document .landscape-certificate .certificate-footer{position:absolute;left:.38in;right:.38in;bottom:.30in;width:auto;margin:0;display:grid;grid-template-columns:minmax(0,1fr) .86in minmax(0,1fr);gap:.44in;align-items:end}
+ #print-document .landscape-certificate .certificate-seal{width:.86in;height:.86in;border-width:3pt;outline-offset:2px}
+ #print-document .landscape-certificate .certificate-seal-star{font-size:24pt}
+ #print-document .landscape-certificate .certificate-signature .signature{font-size:17pt;line-height:1.12;margin:0;white-space:nowrap}
+ #print-document .landscape-certificate .certificate-signature p,#print-document .landscape-certificate .certificate-record p{font-size:8.5pt;line-height:1.3;margin:0}
+ #print-document .landscape-certificate .certificate-record strong{display:block;font-size:10pt;line-height:1.35}
 }
