@@ -38,7 +38,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for the current launch and verification comma
 - Verified nominator statements may count as one reference only after a deliberate independent identity check; the other reference must be separate.
 - Parents/guardians of minors sign a private form; program administrators verify it. **Typed signatures plus emailed links alone are not universally sufficient for legally mandated verifiable parental consent.** Review the program's legal status and requirements with counsel before processing minors.
 - Reviewers cannot access confidential nominators' identities; admins can. Guardian and reference statements never appear on a public site.
-- A selected student may print the digital letter/certificate. Printed founder's name is not a cryptographic signature. Mailing requires a separate validated fulfillment process.
+- Only an administrator may prepare the print-ready award letter/certificate for an active selected Scholar record. The student Passport retains delivery preferences; actual document delivery is handled by the administrator. Document preparation is audited; browser print completion is not assumed. Printed founder's name is not a cryptographic signature.
 - Public recognition is optional; the platform does not publish home addresses or protected reference responses.
 - Only authenticated server-side administrators can manage invitations and finalize selections.
 - Domain verification, Firebase project configuration, SMTP extension, custom roles and public intake must be finished by the site operator. This repository cannot activate those console settings.
@@ -70,3 +70,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for the current launch and verification comma
 - Two verified references; guardian approval when under 18; no automatic public exposure.
 - Committee decisions use 3–5 independent evaluations, including two recommendations for selection when selecting a Scholar. With fewer than three evaluations, a non-recused administrator can finalize using their own saved, matching recommendation. Beacon records this as a founder review.
 - Future Bibles Within Reach completion and fundraising do not affect today's honorary-only selections.
+
+## Class of 2027 existing-record advancement
+
+Administrator-only `restoreMyRecusal`, `advanceExistingRecordToFinalist`, and `prepareRecognitionDocument` enforce per-entry authorization and transactional audit events. Finalist advancement uses documented existing materials; additional references and nomination follow-up are not selection gates for this cycle. Grade/GPA eligibility and guardian authorization remain mandatory. A test record may produce a marked test copy; a real record must have an active Scholar ID. Sole-founder final selection still uses the separate founder decision process.

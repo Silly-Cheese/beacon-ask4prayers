@@ -25,11 +25,17 @@ Sign in as a Beacon administrator and open the [Committee page](https://beacon.a
 
 Intake starts closed on a fresh deployment. If a prior deployment set `BEACON_INTAKE_OPEN`, that value carries forward until an administrator uses the Committee control. After the first change in the Committee page, the saved website setting takes precedence.
 
+## Class of 2027: administrator workflow
+
+- From an open Processing, Submitted, Screening or Committee review file, open **Overview → Advance to Finalist from existing records**. Confirm that you used only materials already received and record a reason. Verify grade (9–12) and GPA (at least 2.5) from the existing file; minor or unknown-age entries still require verified guardian authorization. References, nomination follow-up, account connection and multiple reviewer evaluations are not prerequisites for this advancement. Finalist status does not grant a Scholar ID or select a Scholar.
+- A recusal can be reversed by the same administrator only when there is no actual conflict. The restoration and reason are audited; prior deleted reviews are not reconstructed.
+- After a separate final decision selects a Scholar, use **Print award letter** and **Print certificate** at the top of the committee selection file. The server checks administrator access and current selection status before preparing a document. Test records produce clearly marked test copies. The student Passport no longer contains self-print controls; the administrator delivers the printed or digital copies.
+
 ## Review entries
 
 Reviewers create a Beacon account using the email address that the administrator will authorize. Use the Firebase Admin SDK credentials and role commands described in [IMPLEMENTATION.md](IMPLEMENTATION.md). After the role is granted, the reviewer signs out and back in, then goes to [Committee](https://beacon.ask4prayers.com/#committee) and selects **Open Selection File**.
 
-The queue shows stage counts for loaded entries. Search by student, school, or entry ID, or use the **Review and follow-up** filter to find entries waiting for your evaluation or missing program requirements. Select **Load more entries** to include older submissions. A recorded recusal removes the file from that reviewer’s queue.
+The queue shows stage counts for loaded entries. Search by student, school, or entry ID, or use the **Review and follow-up** filter to find entries waiting for your evaluation or missing program requirements. Select **Load more entries** to include older submissions. A recorded recusal removes the file from that reviewer’s queue. If you accidentally recuse yourself as administrator, open **Recover my recused entries**, document why the recusal was mistaken, and confirm that no conflict exists. The previous evaluation was deleted on recusal and must be entered again.
 
 Inside a selection file, **Overview** shows the current stage and readiness checklist. Keep the student’s statement, reference responses, and your evaluation open in their own sections. The evaluation form calculates the score out of 100. **Eligibility & decision** lists the outstanding requirements for each outcome.
 

@@ -9,6 +9,8 @@ const db=admin.firestore();
 const legacyIntake=defineString("BEACON_INTAKE_OPEN",{default:"false"});
 const mailEnabled=defineString("BEACON_EMAIL_ENABLED",{default:"false"});
 const cycle="2027";
+// The inaugural cycle uses only selection materials already on file.
+const existingRecordCycle=entry=>(entry.cycle||cycle)==="2027";
 const origin="https://beacon.ask4prayers.com";
 const opts={region:"us-central1",cors:[origin,"https://silly-cheese.github.io"],maxInstances:10,memory:"256MiB"};
 const stamp=()=>admin.firestore.FieldValue.serverTimestamp();
@@ -486,7 +488,7 @@ exports.processStudentAccount=onCall(opts,async r=>{
    throw new HttpsError("permission-denied","Ask an administrator or another committee member to process your own student account.");
   let linkedUid=current.applicantUid;
   if(mode==="advance"){
-   if(!processing||!linkedUid||!current.accountConfirmedAt||needsNominationFollowUp(current))
+   if(!processing||!linkedUid||!current.accountConfirmedAt||(!existingRecordCycle(current)&&needsNominationFollowUp(current)))
     throw new HttpsError("failed-precondition","Confirm the student account and complete any nomination follow-up before eligibility screening.");
    const resume=reviewStages.includes(current.accountProcessingReturnStage)&&current.accountProcessingReturnStage!=="processing"
     ?current.accountProcessingReturnStage:"screening";
@@ -549,10 +551,10 @@ exports.getMyEntry=onCall(opts,async r=>{
  return {entry:{
    milestones:milestoneSnap.docs.map(m=>({id:m.id,title:m.get("title"),details:m.get("details"),date:m.get("date"),verified:m.get("verified")===true})),
    ...safeSummary(d,doc.id),wasFinalist:!!d.finalistAt,preferredName:d.preferredName||"",
-   school:d.school,submittedAt:d.submittedAt?.toDate?.()?.toISOString?.()||null,
+   school:d.school,existingRecordSelection:existingRecordCycle(d),submittedAt:d.submittedAt?.toDate?.()?.toISOString?.()||null,
    guardianStatus:d.guardianStatus,referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
    selectedAt:d.selectedAt?.toDate?.()?.toISOString?.()||null,publicId:d.publicId||null,
-   founderNote:d.status==="selected"?d.founderNote||"":"",recognitionName:d.recognitionName||d.studentName,
+   recognitionName:d.recognitionName||d.studentName,
    deliveryPreference:d.deliveryPreference||"digital",address:d.address||null,opportunities:true,
    nominationFollowUp:d.type==="nomination"?await nominationFollowUp(doc):null
  }};
@@ -571,10 +573,12 @@ exports.listReviewQueue=onCall(opts,async r=>{
  const page=q.docs.slice(0,80);
  const [personalReviews,recusals]=page.length?await Promise.all([
   db.getAll(...page.map(doc=>doc.ref.collection("reviews").doc(r.auth.uid)),{fieldMask:["recommend"]}),
-  db.getAll(...page.map(doc=>doc.ref.collection("recusals").doc(r.auth.uid)),{fieldMask:["uid"]})
+  db.getAll(...page.map(doc=>doc.ref.collection("recusals").doc(r.auth.uid)),{fieldMask:["uid","reason","at"]})
  ]):[[],[]];
  const reviewedIds=new Set(personalReviews.filter(doc=>doc.exists).map(doc=>doc.ref.parent.parent.id));
  const recusedIds=new Set(recusals.filter(doc=>doc.exists).map(doc=>doc.ref.parent.parent.id));
+ const ownRecusals=new Map(recusals.filter(doc=>doc.exists).map(doc=>[doc.ref.parent.parent.id,doc]));
+ const recusedEntries=isAdmin(r)?page.filter(doc=>ownRecusals.has(doc.id)&&!entryClosed(doc.get("status"))).map(doc=>({entryId:doc.id,studentName:doc.get("studentName")||"Unnamed entry",status:doc.get("status"),isTest:doc.get("isTest")===true,reason:ownRecusals.get(doc.id).get("reason")||"",recusedAt:ownRecusals.get(doc.id).get("at")?.toDate?.()?.toISOString?.()||null})):[];
  const entries=page.flatMap(doc=>{
   if(recusedIds.has(doc.id)||doc.get("isTest")&&!isAdmin(r))return [];
   const entry=doc.data();
@@ -584,8 +588,8 @@ exports.listReviewQueue=onCall(opts,async r=>{
    accountLinked:!!entry.applicantUid,
    ...(settings?{nominationDelivery:nominationDelivery(entry)}:{})}];
  });
- return {entries,nextCursor:q.size>80?page.at(-1).id:null,
-  intake:settings?intakeSettings(settings):null,personalReviewQueue:true,accountProcessing:true
+ return {entries,recusedEntries,nextCursor:q.size>80?page.at(-1).id:null,
+  intake:settings?intakeSettings(settings):null,personalReviewQueue:true,accountProcessing:true,recusalRecovery:isAdmin(r),existingRecordSelection:true
  };
 });
 exports.getReviewEntry=onCall(opts,async r=>{
@@ -628,12 +632,12 @@ exports.getReviewEntry=onCall(opts,async r=>{
   decline:decisionBlockers(d,"decline",votes,mine)
  }:null;
  return {entry:{
-   ...safeSummary(d,id),selectionStages:true,canManage:isAdmin(r),school:d.school,graduationYear:d.graduationYear,gpa:d.gpa,
+   ...safeSummary(d,id),selectionStages:true,canManage:isAdmin(r),existingRecordSelection:existingRecordCycle(d),finalistBasis:d.finalistBasis||null,recognitionDocumentIssuance:isAdmin(r),school:d.school,graduationYear:d.graduationYear,gpa:d.gpa,
    personalStatement:d.personalStatement,activities:d.activities,academicInterests:d.academicInterests,
    service:d.service,futureGoals:d.futureGoals,responsibilities:d.responsibilities,
    honors:d.honors,additionalInfo:d.additionalInfo,
    referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus,referenceCount:d.referenceCount||0,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
-   nominationFollowUpNeeded:needsNominationFollowUp(d),
+   nominationFollowUpNeeded:!existingRecordCycle(d)&&needsNominationFollowUp(d),
    accountProcessing:{
     processing:entryProcessing(d.status),linked:!!d.applicantUid,confirmed:!!d.accountConfirmedAt,
     legacy:!entryProcessing(d.status),candidates,existingAccounts
@@ -680,6 +684,7 @@ exports.getReviewEntry=onCall(opts,async r=>{
 exports.recuse=onCall(opts,async r=>{
  staff(r);
  const id=str(r.data?.entryId,140),reason=str(r.data?.reason,400);
+ if(!id||id.includes("/"))err("Choose an entry.");
  if(reason.length<5)err("Provide a brief reason for recusal.");
  const ref=db.collection("entries").doc(id);
  await db.runTransaction(async tx=>{
@@ -689,9 +694,27 @@ exports.recuse=onCall(opts,async r=>{
   tx.set(ref.collection("recusals").doc(r.auth.uid),{reason,uid:r.auth.uid,at:stamp()});
   tx.delete(ref.collection("reviews").doc(r.auth.uid));
   tx.update(ref,{lastUpdatedAt:stamp()});
-  tx.create(db.collection("auditLogs").doc(),{action:"reviewer_recused",entryId:id,actorUid:r.auth.uid,at:stamp()});
+  tx.create(db.collection("auditLogs").doc(),{action:"reviewer_recused",entryId:id,actorUid:r.auth.uid,at:stamp(),reason});
  });
  return {ok:true};
+});
+// Only the administrator who made a mistaken recusal may reverse it.
+// A genuine conflict must remain recused. A deleted evaluation is not recreated.
+exports.restoreMyRecusal=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),reason=str(r.data?.reason,600);
+ if(!id||id.includes("/")||reason.length<8||r.data?.noConflict!==true)
+  err("Document the mistake and confirm that no conflict of interest exists.");
+ const ref=db.collection("entries").doc(id),recusal=ref.collection("recusals").doc(r.auth.uid);
+ return db.runTransaction(async tx=>{
+  const [entry,record]=await Promise.all([tx.get(ref),tx.get(recusal)]);
+  if(!entry.exists||entryClosed(entry.get("status")))throw new HttpsError("failed-precondition","The entry is not open for review.");
+  if(!record.exists)throw new HttpsError("failed-precondition","No active recusal exists for your account.");
+  tx.delete(recusal);
+  tx.update(ref,{lastUpdatedAt:stamp()});
+  tx.create(db.collection("auditLogs").doc(),{action:"reviewer_recusal_restored",entryId:id,actorUid:r.auth.uid,at:stamp(),reason,previousReason:record.get("reason")||"",previousRecusedAt:record.get("at")||null,noConflictConfirmed:true});
+  return {ok:true};
+ });
 });
 exports.recordReview=onCall(opts,async r=>{
  staff(r);
@@ -719,11 +742,11 @@ exports.recordReview=onCall(opts,async r=>{
 const reviewStages=["processing","screening","under_review","finalist"];
 function selectionRequirements(entry){
  const pending=[];
- if(needsNominationFollowUp(entry))
+ if(!existingRecordCycle(entry)&&needsNominationFollowUp(entry))
   pending.push({code:"follow_up",message:"The nominee must submit their follow-up details first."});
  if(!entry.verifiedEligibility)
   pending.push({code:"eligibility",message:"Eligibility must be verified first."});
- if(!referencesSatisfied(entry))
+ if(!existingRecordCycle(entry)&&!referencesSatisfied(entry))
   pending.push({code:"references",message:"Both references must be verified or waived."});
  if(entry.ageBand!=="adult"&&entry.guardianStatus!=="verified")
   pending.push({code:"consent",message:"Guardian consent must be verified."});
@@ -776,6 +799,37 @@ exports.setEligibility=onCall(opts,async r=>{
  });
  return {ok:true};
 });
+// Advance directly from an open Class of 2027 record; account linkage and
+// references are not merit gates. Eligibility and required consent are not waived.
+exports.advanceExistingRecordToFinalist=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),from=str(r.data?.fromStatus,20),reason=str(r.data?.reason,1000);
+ if(!id||id.includes("/")||reason.length<8||r.data?.existingEvidenceConfirmed!==true)
+  err("Provide a reason and confirm review of existing selection materials.");
+ const ref=db.collection("entries").doc(id);
+ return db.runTransaction(async tx=>{
+  const [snap,recusal]=await Promise.all([tx.get(ref),tx.get(ref.collection("recusals").doc(r.auth.uid))]);
+  if(!snap.exists)throw new HttpsError("not-found","Entry not found.");
+  if(recusal.exists)throw new HttpsError("permission-denied","You recused yourself from this entry.");
+  const d=snap.data();
+  if(!existingRecordCycle(d)||!["processing","submitted","screening","under_review"].includes(d.status)||d.status!==from)
+   throw new HttpsError("failed-precondition","The entry is not at an eligible stage. Reload the selection file.");
+  if(d.applicantUid===r.auth.uid&&!d.isTest)throw new HttpsError("permission-denied","You cannot advance your own application.");
+  if(!["9","10","11","12"].includes(String(d.grade))||!Number.isFinite(d.gpa)||d.gpa<2.5||d.gpa>4)
+   throw new HttpsError("failed-precondition","Verify grades 9–12 and an unweighted GPA of at least 2.5 using the existing record.");
+  if(!d.verifiedEligibility&&r.data?.eligibilityConfirmed!==true)
+   throw new HttpsError("failed-precondition","Confirm eligibility from the existing record first.");
+  if(d.ageBand!=="adult"&&d.guardianStatus!=="verified")
+   throw new HttpsError("failed-precondition","Applicable guardian consent must be verified before finalist advancement.");
+  const bypassed=[];
+  if(needsNominationFollowUp(d))bypassed.push("nomination_follow_up");
+  if(!referencesSatisfied(d))bypassed.push("references");
+  if(!d.accountConfirmedAt)bypassed.push("account_processing");
+  tx.update(ref,{status:"finalist",verifiedEligibility:true,eligibilityNote:d.verifiedEligibility?d.eligibilityNote||"":reason,finalistAt:d.finalistAt||stamp(),finalistBasis:"existing_record",finalistReason:reason,finalistBy:r.auth.uid,lastUpdatedAt:stamp()});
+  tx.create(db.collection("auditLogs").doc(),{action:"finalist_existing_record",entryId:id,actorUid:r.auth.uid,at:stamp(),fromStatus:d.status,toStatus:"finalist",reason,existingEvidenceConfirmed:true,eligibilityConfirmed:!d.verifiedEligibility,bypassedRequirements:bypassed});
+  return {ok:true,status:"finalist"};
+ });
+});
 exports.moveSelectionStage=onCall(opts,async r=>{
  owner(r);
  const id=str(r.data?.entryId,140),from=str(r.data?.fromStatus,20),to=str(r.data?.toStatus,20);
@@ -801,10 +855,13 @@ exports.moveSelectionStage=onCall(opts,async r=>{
   }
   if(to==="under_review"&&step===1)
    throw new HttpsError("failed-precondition","Use eligibility verification to advance into committee review.");
-  if(to==="finalist"&&from==="under_review")requireSelectionRequirements(entry);
+  if(to==="finalist"&&from==="under_review"){
+   if(existingRecordCycle(entry))throw new HttpsError("failed-precondition","Use Advance to Finalist from existing records for the Class of 2027.");
+   requireSelectionRequirements(entry);
+  }
   const changes={status:to,lastUpdatedAt:stamp()};
   if(to==="finalist")changes.finalistAt=entry.finalistAt||stamp();
-  if(to!=="finalist")changes.finalistAt=null;
+  if(to!=="finalist"){changes.finalistAt=null;changes.finalistBasis=null;changes.finalistReason=null;changes.finalistBy=null;}
   if(to==="screening"||to==="processing")changes.verifiedEligibility=false;
   if(finalized)Object.assign(changes,{decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,
    decidedBy:null,selectedAt:null,publicId:null,scholarAccepted:false,publicityConsent:false});
@@ -834,6 +891,7 @@ exports.createInvitation=onCall(opts,async r=>{
  if(!recipient?.email)throw new HttpsError("failed-precondition","This entry is missing the recipient email. Ask applicant to correct it.");
  if(kind==="guardian"&&d.guardianStatus==="verified")throw new HttpsError("failed-precondition","Guardian consent is already verified. Withdraw it before issuing another invitation.");
  if(kind==="reference"){
+  if(existingRecordCycle(d)&&!d.isTest)throw new HttpsError("failed-precondition","The Class of 2027 will not consider additional references.");
   if(waived(d,slot))throw new HttpsError("failed-precondition","Reinstate this waived reference first.");
   const oldReference=await ref.collection("references").doc(String(slot)).get();
   if(oldReference.get("verified")===true)throw new HttpsError("failed-precondition","Reference already verified. Invalidate it before requesting a replacement.");
@@ -848,6 +906,7 @@ exports.createInvitation=onCall(opts,async r=>{
      (kind!=="scholar"&&entryClosed(record.status))||
      (kind==="guardian"&&(record.ageBand==="adult"||record.guardianStatus==="verified")))
    throw new HttpsError("failed-precondition","The entry changed. Reopen the selection file and try again.");
+  if(kind==="reference"&&existingRecordCycle(record)&&!record.isTest)throw new HttpsError("failed-precondition","The Class of 2027 will not consider additional references.");
   if(kind==="reference"&&waived(record,slot))throw new HttpsError("failed-precondition","This reference is waived.");
   if(kind==="reference"&&(await tx.get(ref.collection("references").doc(String(slot)))).get("verified")===true)
    throw new HttpsError("failed-precondition","This reference is already verified.");
@@ -895,6 +954,7 @@ exports.respondInvitation=onCall(opts,async r=>{
   const target=entryRef.collection("references").doc(String(i.slot));
   await db.runTransaction(async tx=>{
    const [fresh,entry,prior,program]=await Promise.all([tx.get(ref),tx.get(entryRef),tx.get(target),tx.get(intakeRef)]);
+   if(entry.exists&&existingRecordCycle(entry.data())&&!entry.get("isTest"))throw new HttpsError("failed-precondition","The Class of 2027 will not consider additional references.");
    if(waived(entry.data()||{},i.slot))throw new HttpsError("failed-precondition","This reference was waived.");
    if(!(extensionActive(entry.data()||{},i.slot)&&intakeSettings(program).windows.reference.manual))requireWindow(program,"reference");
    if(fresh.get("status")!=="pending"||fresh.get("expiresAt").toMillis()<Date.now()||
@@ -1003,6 +1063,22 @@ exports.finalizeDecision=onCall(opts,async r=>{
    }});
   }
   return {ok:true,publicId};
+ });
+});
+// Issue a print-ready document only from a current, authorized selected record.
+exports.prepareRecognitionDocument=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),kind=str(r.data?.kind,20);
+ if(!id||id.includes("/")||!["letter","certificate"].includes(kind))err("Choose a recognition document.");
+ const ref=db.collection("entries").doc(id);
+ return db.runTransaction(async tx=>{
+  const [snap,recusal]=await Promise.all([tx.get(ref),tx.get(ref.collection("recusals").doc(r.auth.uid))]);
+  if(!snap.exists||snap.get("status")!=="selected"||!snap.get("publicId"))
+   throw new HttpsError("failed-precondition","Only selected Scholars with an active recognition ID have official documents.");
+  if(recusal.exists)throw new HttpsError("permission-denied","You recused yourself from this entry.");
+  const d=snap.data();
+  tx.create(db.collection("auditLogs").doc(),{action:"recognition_document_prepared",entryId:id,actorUid:r.auth.uid,at:stamp(),kind,isTest:d.isTest===true,publicId:d.publicId});
+  return {record:{studentName:d.studentName,recognitionName:d.recognitionName||d.studentName,cycle:d.cycle||cycle,publicId:d.publicId,founderNote:kind==="letter"?d.founderNote||"":"",isTest:d.isTest===true}};
  });
 });
 exports.saveScholarPreferences=onCall(opts,async r=>{
@@ -1148,6 +1224,7 @@ async function nominationFollowUp(snapshot){
  const responses=await snapshot.ref.collection("references").get();
  return {
   canSubmit:!entryClosed(snapshot.get("status"))&&!submitted?.requestedAt,
+  existingRecordSelection:existingRecordCycle(snapshot.data()),
   requested:!!submitted?.requestedAt,
   formsQueued:submitted?.formsQueued===true,
   ageBand:snapshot.get("ageBand")||"",
@@ -1173,10 +1250,11 @@ exports.submitNominationFollowUp=onCall(opts,async r=>{
   if(prior?.requestedAt)return {ok:true,formsQueued:prior.formsQueued===true};
   if(entryClosed(snapshot.get("status")))throw new HttpsError("failed-precondition","This nomination is no longer under consideration.");
   const responses=await Promise.all([0,1].map(slot=>tx.get(entry.collection("references").doc(String(slot)))));
-  const contacts=references(fields.references);
+  const existingOnly=existingRecordCycle(snapshot.data());
+  const contacts=existingOnly?[]:references(fields.references);
   const savedReferences=snapshot.get("references")||[];
   const nextReferences=responses.map((response,slot)=>{
-   if(response.exists||waived(snapshot.data(),slot))return savedReferences[slot]||{name:"",email:"",relationship:""};
+   if(existingOnly||response.exists||waived(snapshot.data(),slot))return savedReferences[slot]||{name:"",email:"",relationship:""};
    const reference=contacts[slot];
    if(!reference?.name||!reference.email)err("Provide a name and email for each outstanding reference.");
    return reference;
@@ -1190,12 +1268,12 @@ exports.submitNominationFollowUp=onCall(opts,async r=>{
   if(ageBand==="minor"&&!guardianLocked&&(!guardianName||!guardianEmail))err("Provide your parent or guardian’s name and email.");
   const studentEmail=mail(r.auth.token.email);
   if(guardianEmail&&guardianEmail===studentEmail)err("Use a separate email for your parent or guardian.");
-  if(new Set(referenceEmails).size!==referenceEmails.length||referenceEmails.some(email=>email===studentEmail||email===guardianEmail))
+  if(!existingOnly&&(new Set(referenceEmails).size!==referenceEmails.length||referenceEmails.some(email=>email===studentEmail||email===guardianEmail)))
    err("Use a different email for each reference, the student, and the parent or guardian.");
   const guardianStatus=ageBand==="adult"?"not_required":guardianLocked?snapshot.get("guardianStatus"):"pending";
   const referenceCount=responses.filter(response=>response.get("verified")===true).length;
   const referenceStatus=referenceCount===2?"verified":responses.some(response=>response.exists&&response.get("verified")!==true)?"awaiting_verification":"pending";
-  const slots=[0,1].filter(slot=>!responses[slot].exists&&!waived(snapshot.data(),slot));
+  const slots=existingOnly?[]:[0,1].filter(slot=>!responses[slot].exists&&!waived(snapshot.data(),slot));
   const guardianNeeded=ageBand==="minor"&&!guardianLocked;
   if(beaconMail.enabled()){
    const previous=await tx.get(db.collection("invitations").where("entryId","==",entryId));
@@ -1245,7 +1323,7 @@ exports.verifyScholar=onCall(opts,async r=>{
  const q=await db.collection("entries").where("publicId","==",id).limit(1).get();
  if(q.empty||q.docs[0].get("isTest")||q.docs[0].get("status")!=="selected")return {valid:false};
  const d=q.docs[0].data();
- return {valid:true,classYear:d.cycle,program:"Beacon Scholars • The Prayer Project",
+ return {valid:true,classYear:d.cycle,program:"Beacon Scholars • Lumen Foundation",
    name:d.scholarAccepted===true&&d.publicityConsent===true?(d.recognitionName||d.studentName):null,
    privateRecord:d.publicityConsent!==true};
 });
@@ -1474,7 +1552,7 @@ exports.manageTestEntry=onCall({...opts,timeoutSeconds:120},async r=>{
    if(mode==="delete")tx.delete(ref);
    else{
     const remove=admin.firestore.FieldValue.delete();
-    tx.update(ref,{status:"processing",verifiedEligibility:false,eligibilityNote:"",decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,decidedBy:null,selectedAt:null,publicId:null,founderNote:"",finalistAt:null,scholarAccepted:false,publicityConsent:false,recognitionName:remove,deliveryPreference:remove,address:remove,referenceCount:0,referenceStatus:"pending",referenceWaivers:{},referenceExtensions:{},guardianRecord:remove,guardianStatus:d.ageBand==="adult"?"not_required":"pending",nominationFollowUp:remove,entryKeyHash:remove,formsQueued:false,accountProcessingReturnStage:remove,lastUpdatedAt:stamp()});
+    tx.update(ref,{status:"processing",verifiedEligibility:false,eligibilityNote:"",decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,decidedBy:null,selectedAt:null,publicId:null,founderNote:"",finalistAt:null,finalistBasis:null,finalistReason:null,finalistBy:null,scholarAccepted:false,publicityConsent:false,recognitionName:remove,deliveryPreference:remove,address:remove,referenceCount:0,referenceStatus:"pending",referenceWaivers:{},referenceExtensions:{},guardianRecord:remove,guardianStatus:d.ageBand==="adult"?"not_required":"pending",nominationFollowUp:remove,entryKeyHash:remove,formsQueued:false,accountProcessingReturnStage:remove,lastUpdatedAt:stamp()});
    }
   }
   tx.create(db.collection("auditLogs").doc(),{action:"test_"+mode,entryId:id,actorUid:r.auth.uid,at:stamp()});

@@ -617,19 +617,19 @@ function showEntryDetails(root,entry){
  if(entry.status==="selected")panel.append(workspaceLink("Open Scholar Passport","#scholar","btn-gold"));
  for(const [slot,label] of ["Academic reference","Character reference"].entries()){
   if(entry.referenceWaivers?.[slot])panel.append(infoRow(label,"Waived"));
-  else if(entry.referenceExtensions?.[slot])panel.append(infoRow(label+" deadline",intakeDateLabel(entry.referenceExtensions[slot])+" · Central Time"));
+  else if(!entry.existingRecordSelection&&entry.referenceExtensions?.[slot])panel.append(infoRow(label+" deadline",intakeDateLabel(entry.referenceExtensions[slot])+" · Central Time"));
  }
  if(entry.nominationFollowUp)panel.append(nominationFollowUpPanel(entry,root));
  root.append(panel);panel.scrollIntoView({behavior:"smooth",block:"nearest"});
 }
 
 function nominationChecklist(entry,root){
- const f=entry.nominationFollowUp, closed=["selected","not_selected","merged","withdrawn"].includes(entry.status);
+ const f=entry.nominationFollowUp, existingOnly=entry.existingRecordSelection===true, closed=["selected","not_selected","merged","withdrawn"].includes(entry.status);
  const items=[
   ["Nomination connected","Completed",true],
   ["Student account and email",currentUser?.emailVerified?"Verified account":"Verify your email",!!currentUser?.emailVerified],
-  ["Follow-up details",f?.requested?"Submitted":f?.canSubmit?"Action required":"Check with Beacon",!!f?.requested],
-  ...["Academic reference","Character reference"].map((label,i)=>[label,f?.references?.[i]||"Pending",["Verified","Waived"].includes(f?.references?.[i])]),
+  ...(existingOnly?[]:[["Follow-up details",f?.requested?"Submitted":f?.canSubmit?"Action required":"Check with Beacon",!!f?.requested],
+  ...["Academic reference","Character reference"].map((label,i)=>[label,f?.references?.[i]||"Pending",["Verified","Waived"].includes(f?.references?.[i])])]),
   ...(f?.ageBand==="adult"||entry.guardianStatus==="not_required"?[]:[["Guardian consent",statusText(entry.guardianStatus||"pending"),entry.guardianStatus==="verified"]])
  ];
  const section=el("section",undefined,"workspace-subsection");
@@ -640,9 +640,10 @@ function nominationChecklist(entry,root){
  for(const [label,status,complete] of items){const li=el("li");li.style.padding=".65rem 0";li.append(el("strong",(complete?"✓ ":"○ ")+label),el("p",status,"help"));list.append(li);}
  section.append(list);
  const window=settings.windows?.reference;
- if(window?.deadline)section.append(el("p","Reference deadline: "+intakeDateLabel(window.deadline)+" at 11:59 p.m. Central Time.","help"));
- for(const [slot,date] of Object.entries(entry.referenceExtensions||{}))section.append(el("p",(["Academic","Character"][Number(slot)]||"Reference")+" extension: "+intakeDateLabel(date)+" at 11:59 p.m. Central Time.","help"));
- if(window?.open===false)section.append(el("p","Reference submissions are closed. Contact Beacon if you need assistance.","help"));
+ if(!existingOnly&&window?.deadline)section.append(el("p","Reference deadline: "+intakeDateLabel(window.deadline)+" at 11:59 p.m. Central Time.","help"));
+ if(!existingOnly)for(const [slot,date] of Object.entries(entry.referenceExtensions||{}))section.append(el("p",(["Academic","Character"][Number(slot)]||"Reference")+" extension: "+intakeDateLabel(date)+" at 11:59 p.m. Central Time.","help"));
+ if(existingOnly)section.append(el("p","Class of 2027: no additional reference submissions or selection materials are required.","help"));
+ if(!existingOnly&&window?.open===false)section.append(el("p","Reference submissions are closed. Contact Beacon if you need assistance.","help"));
  const open=el("button",!closed&&f?.canSubmit?"Complete follow-up":"View nomination details","btn btn-gold");open.type="button";open.onclick=()=>showEntryDetails(root,entry);section.append(open);
  return section;
 }
@@ -660,7 +661,8 @@ function nominationFollowUpPanel(entry,root){
  }
  if(!followUp.canSubmit)return panel;
  const form=el("form",undefined,"entry-form");
- panel.append(el("p","Choose one person who knows your schoolwork and another who can speak to your character. Ask them before sharing their contact information.","muted"),form);
+ const existingOnly=followUp.existingRecordSelection===true;
+ panel.append(el("p",existingOnly?"No new references are needed for this cycle. Complete this form only for required guardian authorization or account verification.":"Choose one person who knows your schoolwork and another who can speak to your character. Ask them before sharing their contact information.","muted"),form);
  const contacts=el("div",undefined,"field-grid");
  const addField=(parent,label,name,type="text")=>{
   const field=el("label",label),input=el("input");
@@ -668,7 +670,7 @@ function nominationFollowUpPanel(entry,root){
   field.append(input);parent.append(field);
  };
  ["Academic","Character"].forEach((label,slot)=>{
-  if(followUp.references[slot]!=="Pending")return;
+  if(existingOnly||followUp.references[slot]!=="Pending")return;
   addField(contacts,label+" reference name","ref"+slot+"Name");
   addField(contacts,label+" reference email","ref"+slot+"Email","email");
  });
@@ -725,14 +727,14 @@ function printDocument(sheet){
 function studentLetter(title,name,paragraphs,closing,footer){
  const sheet=el("article",undefined,"paper-document student-letter");
  sheet.append(
-  el("div","THE PRAYER PROJECT • BEACON SCHOLARS","paper-kicker"),
+  el("div","LUMEN FOUNDATION • BEACON SCHOLARS","paper-kicker"),
   el("div",undefined,"paper-divider"),
   el("h2",title),
   el("p","Dear "+name+","),
   ...paragraphs.map(paragraph=>el("p",paragraph)),
   el("p",closing,"letter-closing"),
   el("div","Christopher Shelley","signature"),
-  el("p","Founder, The Prayer Project"),
+  el("p","Founder, Beacon Scholars"),
   el("div",undefined,"paper-divider"),
   el("small",footer+" · beacon.ask4prayers.com")
  );
@@ -746,7 +748,16 @@ function congratulationsLetter(record){
  ];
  if(record.founderNote)paragraphs.push(record.founderNote);
  const footer=["Official Beacon Scholar Recognition",record.publicId].filter(Boolean).join(" · ");
- return studentLetter("Congratulations, Beacon Scholar",record.recognitionName||record.studentName,paragraphs,"With sincere congratulations,",footer);
+ const letter=studentLetter("Congratulations, Beacon Scholar",record.recognitionName||record.studentName,paragraphs,"With sincere congratulations,",footer);
+ if(record.isTest)letter.prepend(el("p","TEST DOCUMENT — NOT VALID FOR OFFICIAL RECOGNITION","paper-kicker"));
+ return letter;
+}
+function recognitionCertificate(record){
+ const certificate=el("section",undefined,"paper-document cert");
+ certificate.id="official-certificate";
+ if(record.isTest)certificate.append(el("p","TEST DOCUMENT — NOT VALID FOR OFFICIAL RECOGNITION","paper-kicker"));
+ certificate.append(el("div","LUMEN FOUNDATION","paper-kicker"),el("div","✦","paper-seal"),el("h2","BEACON SCHOLARS"),el("h3","CERTIFICATE OF RECOGNITION"),el("p","Presented with distinction to"),el("h2",record.recognitionName||record.studentName,"recipient-name"),el("p","In recognition of exceptional character, promise, perseverance, and the potential to make a meaningful difference."),el("h3","Beacon Scholar • Class of "+record.cycle),el("div",undefined,"paper-divider"),el("div","Christopher Shelley","signature"),el("p","Founder, Beacon Scholars"),el("small","Recognition ID: "+record.publicId+" · beacon.ask4prayers.com"));
+ return certificate;
 }
 function nominationLetter(record,entryKey,includeFollowUp){
  const packet=el("div",undefined,"nomination-packet");
@@ -754,7 +765,7 @@ function nominationLetter(record,entryKey,includeFollowUp){
  const footer="Beacon Scholars · Class of "+record.cycle;
  const addPage=(title,page)=>{
   const sheet=el("article",undefined,"paper-document student-letter nomination-page");
-  sheet.append(el("div","THE PRAYER PROJECT • BEACON SCHOLARS","paper-kicker"),
+  sheet.append(el("div","LUMEN FOUNDATION • BEACON SCHOLARS","paper-kicker"),
    el("div",undefined,"paper-divider"),el("h2",title));
   const pageFooter=el("footer",undefined,"nomination-page-footer");
   pageFooter.append(el("small",footer+" · beacon.ask4prayers.com"),el("small",page+" / "+pageCount));
@@ -774,7 +785,7 @@ function nominationLetter(record,entryKey,includeFollowUp){
  const about=addPage("What it means to be a Beacon Scholar",2);
  about.before(
   el("h3","Why Beacon exists"),
-  el("p","Beacon Scholars is an honorary recognition program of The Prayer Project. We created it to recognize qualities that can be easy to overlook: integrity, perseverance, compassion, growth, and the willingness to use your abilities for the good of others. Students show those qualities at home, at school, at work, and in their communities. They deserve to be seen in all of those places."),
+  el("p","Beacon Scholars is an honorary recognition initiative of Lumen Foundation. We created it to recognize qualities that can be easy to overlook: integrity, perseverance, compassion, growth, and the willingness to use your abilities for the good of others. Students show those qualities at home, at school, at work, and in their communities. They deserve to be seen in all of those places."),
   el("p","Sometimes the clearest example of leadership is a student who notices what needs to be done and quietly does it. Sometimes perseverance looks like showing up again after a hard week. We consider how students treat people, what they have learned from the responsibilities they carry, and the kind of difference they hope to make."),
   el("h3","What the honor includes"),
   el("p","Beacon is an honorary distinction. This inaugural cycle carries no financial award. Each selected Scholar receives an official letter and certificate recognizing the character and promise that led to their selection. We want each student to have a lasting record of the qualities someone saw in them."),
@@ -795,7 +806,7 @@ function nominationLetter(record,entryKey,includeFollowUp){
    entryKey?"Visit beacon.ask4prayers.com/#claim. Sign in or create a student account and verify your email.":"Sign in to Beacon and open My Dashboard.",
    entryKey?"Enter the private Entry Key below to connect the nomination to your account.":"Open the nomination already linked to your account."
   ]),
-  "Complete your follow-up: In My Dashboard, open your nomination and provide any outstanding academic and character references. Follow the requirements and deadlines shown for your record.",
+  "Check your nomination status in My Dashboard. For the Class of 2027 no additional selection materials or references are required.",
   "If you are under 18, provide your parent or guardian’s name and email if consent is still required. They will complete their consent form separately.",
   "Submit your follow-up and return to My Dashboard for updates."
  ];
@@ -817,14 +828,26 @@ function committeeLetterActions(record){
  if(!record.canManage)return null;
  const actions=el("div",undefined,"review-actions");
  if(record.status==="selected"){
-  const button=el("button","Print congratulations letter","btn btn-outline");button.type="button";
-  button.onclick=()=>printDocument(congratulationsLetter(record));
-  const claim=el("button","Generate student account-claim invitation","btn btn-outline");
-  claim.type="button";claim.onclick=()=>invitation(record.entryId,"scholar",null);
-  actions.append(button,claim);
+  for(const [kind,label] of [["letter","Print award letter"],["certificate","Print certificate"]]){
+   const button=el("button",record.isTest?"Print test "+kind:label,"btn btn-outline");
+   button.type="button";button.onclick=async()=>{
+    const uid=currentUser?.uid,request=reviewRequest;
+    button.disabled=true;
+    try{
+     const {record:latest}=await call("prepareRecognitionDocument",{entryId:record.entryId,kind});
+     if(currentUser?.uid!==uid||reviewRequest!==request||location.hash!=="#committee"||$("committee-file")?.dataset.entryId!==record.entryId)return;
+     printDocument(kind==="letter"?congratulationsLetter(latest):recognitionCertificate(latest));
+    }catch(e){notify(readable(e));}finally{button.disabled=false;}
+   };
+   actions.append(button);
+  }
+  if(!record.isTest){
+   const claim=el("button","Generate student account-claim invitation","btn btn-outline");
+   claim.type="button";claim.onclick=()=>invitation(record.entryId,"scholar",null);actions.append(claim);
+  }
  }
  const active=!selectionFilesClosed(record.status);
- if(record.type==="nomination"||record.endorsementCount>0||record.endorsements?.length){
+ if(!record.isTest&&(record.type==="nomination"||record.endorsementCount>0||record.endorsements?.length)){
   const button=el("button","Print nomination letter","btn btn-outline");button.type="button";
   let entryKey=null;
   button.onclick=async()=>{
@@ -864,7 +887,7 @@ async function showScholar(){
   grid.append(delivery,milestonePanel);
   root.append(recognition,grid);
   const form=el("form",undefined,"entry-form");form.id="scholar-settings";
-  form.innerHTML='<div class="field-grid"><label>Recognition name <input name="recognitionName" maxlength="120" required></label><label>Delivery preference <select name="deliveryPreference"><option value="digital">Digital</option><option value="mail">Mail physical copies</option></select></label></div><div id="scholar-address" class="field-grid" hidden><label>Address or P.O. Box <input name="line1"></label><label>Apt / Unit <input name="line2"></label><label>City <input name="city"></label><label>State <input name="state"></label><label>ZIP <input name="zip"></label></div><label class="check-label"><input type="checkbox" name="publicityConsent"> Allow optional public recognition where all required guardian permissions are on file.</label><button class="btn btn-outline" type="submit">Save delivery preferences</button>';
+  form.innerHTML='<div class="field-grid"><label>Recognition name <input name="recognitionName" maxlength="120" required></label><label>Delivery preference <select name="deliveryPreference"><option value="digital">Receive digital copy from Beacon</option><option value="mail">Receive printed copies by mail</option></select></label></div><div id="scholar-address" class="field-grid" hidden><label>Address or P.O. Box <input name="line1"></label><label>Apt / Unit <input name="line2"></label><label>City <input name="city"></label><label>State <input name="state"></label><label>ZIP <input name="zip"></label></div><label class="check-label"><input type="checkbox" name="publicityConsent"> Allow optional public recognition where all required guardian permissions are on file.</label><button class="btn btn-outline" type="submit">Save delivery preferences</button>';
   form.elements.recognitionName.value=record.recognitionName||record.studentName;
   form.elements.deliveryPreference.value=record.deliveryPreference||"digital";
   if(record.address){
@@ -897,15 +920,8 @@ async function showScholar(){
   milestonePanel.append(milestoneForm);
   const verifyLink=workspaceLink("Verify Scholar ID","#verify/"+encodeURIComponent(record.publicId));
   const toolbar=el("div",undefined,"workspace-actions");
-  const printLetter=el("button","Print official letter","btn btn-gold"),printCert=el("button","Print certificate","btn btn-outline");
-  toolbar.append(printLetter,printCert,verifyLink);recognition.append(toolbar);
-  const name=escaped(record.recognitionName||record.studentName);
-  const id=escaped(record.publicId);
-  const letter=congratulationsLetter(record);
-  const certificate=el("section",undefined,"paper-document cert");certificate.id="official-certificate";
-  certificate.innerHTML='<div class="paper-kicker">THE PRAYER PROJECT</div><div class="paper-seal">✦</div><h2>BEACON SCHOLARS</h2><h3>CERTIFICATE OF RECOGNITION</h3><p>Presented with distinction to</p><h2 class="recipient-name">'+name+'</h2><p>In recognition of exceptional character, promise, perseverance, and the potential to make a meaningful difference.</p><h3>Beacon Scholar • Class of '+escaped(record.cycle)+'</h3><div class="paper-divider"></div><div class="signature">Christopher Shelley</div><p>Founder, The Prayer Project</p><small>Recognition ID: '+id+' · beacon.ask4prayers.com</small>';
-  printLetter.onclick=()=>printDocument(letter);
-  printCert.onclick=()=>printDocument(certificate);
+  toolbar.append(verifyLink);recognition.append(toolbar);
+  recognition.append(el("p","Your official award letter and certificate will be prepared and issued by Beacon Scholars. Please save your preferred delivery method below.","callout"));
 
  }catch(e){root.textContent=readable(e);}
 }
@@ -1428,6 +1444,7 @@ async function showCommittee(focusQueue=false){
     const create=el("button","Create test application","btn btn-outline");create.type="button";create.onclick=async()=>{create.disabled=true;try{const result=await call("manageTestEntry",{mode:"create"});queueType="test";await openReview(result.entryId);}catch(e){notify(readable(e));}finally{create.disabled=false;}};sandbox.append(create);box.append(sandbox);
   }
   const entries=[...(result.entries||[])];
+  const recusedEntries=[...(result.recusedEntries||[])];
   let cursor=result.nextCursor;
   let pages=1;
   async function nextPage(){
@@ -1435,12 +1452,35 @@ async function showCommittee(focusQueue=false){
    if(!stillHere())return;
    const seen=new Set(entries.map(item=>item.entryId));
    entries.push(...next.entries.filter(item=>!seen.has(item.entryId)));
+   const seenRecusals=new Set(recusedEntries.map(item=>item.entryId));
+   recusedEntries.push(...(next.recusedEntries||[]).filter(item=>!seenRecusals.has(item.entryId)));
    cursor=next.nextCursor;
    pages++;
   }
   while(cursor&&pages<queuePages&&stillHere())await nextPage();
   if(!stillHere())return;
   const queue=workspaceCard("Selection queue");
+  const recovery=el("details",undefined,"workspace-card");
+  const recoveryTitle=el("summary"),recoveryList=el("div",undefined,"workspace-stack");
+  if(result.recusalRecovery){recovery.append(recoveryTitle,recoveryList);box.append(recovery);if(recusedEntries.length)recovery.open=true;}
+  function renderRecovery(){
+   if(!result.recusalRecovery)return;
+   recoveryTitle.textContent="Recover my recused entries ("+recusedEntries.length+" loaded)";
+   recoveryList.replaceChildren(el("p","Reverse only an accidental recusal when no actual conflict exists. Your previous evaluation was removed on recusal; reevaluate the record after restoration. Use Load more entries to find older records.","help"));
+   if(!recusedEntries.length)recoveryList.append(el("p","No open recused entries in the loaded records.","muted"));
+   for(const item of recusedEntries){
+    const card=workspaceCard((item.isTest?"TEST · ":"")+item.studentName,statusText(item.status)+" · "+item.entryId);
+    if(item.reason)card.append(infoRow("Recorded recusal reason",item.reason));
+    const form=el("form",undefined,"entry-form");
+    const reason=reviewField("Reason for restoring review access","Explain the accidental recusal",2,600);
+    reason.input.required=true;reason.input.minLength=8;
+    const confirmLabel=el("label",undefined,"check-label"),noConflict=el("input");noConflict.type="checkbox";noConflict.required=true;
+    confirmLabel.append(noConflict,document.createTextNode("I confirm I have no conflict of interest in this application."));
+    const restore=el("button","Restore review access","btn btn-gold");restore.type="submit";
+    form.append(reason.field,confirmLabel,restore);card.append(form);recoveryList.append(card);
+    form.onsubmit=async e=>{e.preventDefault();if(!noConflict.checked||reason.input.value.trim().length<8)return notify("Document the mistake and confirm no conflict of interest.");if(!confirm("Restore your review access to "+item.studentName+"?"))return;restore.disabled=true;try{await call("restoreMyRecusal",{entryId:item.entryId,reason:reason.input.value,noConflict:true});if(!stillHere())return;notify("Review access restored. Any prior deleted evaluation must be entered again.");await openReview(item.entryId);}catch(err){notify(readable(err));}finally{restore.disabled=false;}};
+   }
+  }
   const connectionHelp=el("div",undefined,"committee-account-banner");
   const connectionDescription=el("div");
   connectionDescription.append(el("strong","New and previous entries can be processed."),
@@ -1489,6 +1529,7 @@ async function showCommittee(focusQueue=false){
   const refresh=el("button","Refresh queue","btn btn-outline");refresh.type="button";
   refresh.onclick=()=>showCommittee();
   const render=()=>{
+   renderRecovery();
    const term=queueSearch.trim().toLowerCase();
    const matching=entries.filter(item=>(queueType==="test"?item.isTest:!item.isTest&&(queueType==="all"||item.type===queueType))&&
     (queueWork==="all"||(queueWork==="needs_review"&&!selectionFilesClosed(item.status)&&!item.myReviewSaved)||
@@ -1571,7 +1612,7 @@ function renderSelectionStages(entry){
   progress.append(item);
  }
  panel.append(progress);
- if(entry.status==="finalist")panel.append(el("p","This student has advanced to the final round. Review the file before recording a final decision.","help"));
+ if(entry.status==="finalist")panel.append(el("p",entry.finalistBasis==="existing_record"?"Advanced to Finalist using existing Class of 2027 records. This is not a final award decision.":"This student has advanced to the final round. Review the file before recording a final decision.","help"));
  if(entry.status==="not_selected"&&entry.finalistAt)panel.append(el("p","This student reached the finalist round.","help"));
  if(!entry.canManage)return panel;
  const actions=el("div",undefined,"workspace-actions");
@@ -1599,13 +1640,30 @@ function renderSelectionStages(entry){
   if(index>0)moveButton("Move back to "+statusText(stages[index-1]),stages[index-1],"btn-outline");
   if(entry.status==="submitted"&&!entry.accountProcessing)moveButton("Start eligibility screening","screening","btn-gold");
   if(entry.status==="screening")panel.append(el("p","Open Eligibility & decision to verify eligibility and advance to committee review.","help"));
-  if(entry.status==="under_review"){
+  if(entry.status==="under_review"&&!entry.existingRecordSelection){
    const remaining=pendingRequirements(entry);
    if(remaining.length){
     panel.append(el("p","Complete the outstanding items in the readiness checklist before advancing to Finalist.","help"));
    }else moveButton("Advance to Finalist","finalist","btn-gold",undefined,
     "Advance "+entry.studentName+" to Finalist? The student can see this status in their dashboard.");
   }
+ }
+ if(entry.existingRecordSelection&&["processing","submitted","screening","under_review"].includes(entry.status)){
+  const form=el("form",undefined,"entry-form workspace-subsection");
+  form.append(el("h3","Advance to Finalist from existing records"),el("p","Use the information already on file for the Class of 2027. No reference, student account connection, or additional nomination material is required for this advancement. This does not select a Scholar.","help"));
+  const blockers=[];
+  if(!["9","10","11","12"].includes(String(entry.grade))||!Number.isFinite(entry.gpa)||entry.gpa<2.5||entry.gpa>4)blockers.push("Confirm grades 9–12 and an unweighted GPA of at least 2.5 from the existing records in Student details.");
+  if(entry.ageBand!=="adult"&&entry.guardianStatus!=="verified")blockers.push("Verify applicable guardian authorization in References & consent.");
+  const reason=reviewField("Reason for finalist advancement","Explain how the existing record supports finalist status",3,1000);
+  reason.input.required=true;reason.input.minLength=8;
+  const check=(label)=>{const l=el("label",undefined,"check-label"),input=el("input");input.type="checkbox";input.required=true;l.append(input,document.createTextNode(label));form.append(l);return input;};
+  if(blockers.length)form.append(el("p",blockers.join(" "),"callout"));
+  form.append(reason.field);
+  const evidence=check("I reviewed only selection evidence already received for this cycle.");
+  const eligibility=entry.verifiedEligibility?null:check("I confirm the student's grade and unweighted GPA meet eligibility requirements based on existing records.");
+  const button=el("button","Advance to Finalist","btn btn-gold");button.type="submit";button.disabled=blockers.length>0;
+  form.append(button);form.onsubmit=async e=>{e.preventDefault();if(blockers.length||!evidence.checked||(!entry.verifiedEligibility&&!eligibility?.checked)||reason.input.value.trim().length<8)return notify("Complete the required confirmations and documented reason.");if(!confirm("Advance "+entry.studentName+" to Finalist based on existing records? This is not a final Scholar award."))return;await action("advanceExistingRecordToFinalist",{entryId:entry.entryId,fromStatus:entry.status,reason:reason.input.value,existingEvidenceConfirmed:true,eligibilityConfirmed:entry.verifiedEligibility||eligibility.checked},entry.entryId);};
+  panel.append(form);
  }
  if(actions.childElementCount)panel.append(actions);
  return panel;
@@ -1749,7 +1807,7 @@ async function openReview(entryId,section="overview"){
   const files=el("div",undefined,"committee-file");
   files.id="committee-file";
   files.dataset.entryId=entryId;
-  const letters=d.isTest?null:committeeLetterActions(d);
+  const letters=committeeLetterActions(d);
   if(letters)core.append(letters);
   const reviewSummary=d.reviewCount+" recorded"+(Number.isInteger(d.approveVotes)?" · "+d.approveVotes+" recommend selection":"");
   core.append(workspaceFacts([
@@ -1797,6 +1855,9 @@ async function openReview(entryId,section="overview"){
    for(const [code,label] of Object.entries(requirementLabels)){
     if(code==="follow_up"&&!missing.includes(code)&&!d.nominationLetter?.followUpRequested)continue;
     const item=el("li");
+    if(d.existingRecordSelection&&["follow_up","references"].includes(code)){
+     item.append(el("strong",code==="references"?"References already on file":"Additional nomination materials"),el("span","Not a selection gate","check-complete"));list.append(item);continue;
+    }
     const incomplete=missing.includes(code);
     item.append(el("strong",label),el("span",incomplete?"Pending":code==="consent"&&d.ageBand==="adult"?"Not required":"Complete",
      incomplete?"check-pending":"check-complete"));
@@ -1842,7 +1903,7 @@ async function openReview(entryId,section="overview"){
    if(response?.fullName)card.append(infoRow("Responded as",response.fullName));
    for(const [i,answer] of (response?.answers||[]).entries())card.append(el("p",prompts[i],"help"),el("p",answer));
    if(!response)card.append(el("p","No response is on file.","help"));
-   if(extension)card.append(infoRow("Extended deadline",intakeDateLabel(extension)));
+   if(extension&&(!d.existingRecordSelection||d.isTest))card.append(infoRow("Extended deadline",intakeDateLabel(extension)));
    if(isWaived)card.append(el("p","This requirement has been waived by an administrator.","help"));
    if(d.canManage&&!closed){
     const exceptions=el("div",undefined,"workspace-subsection");
@@ -1853,7 +1914,8 @@ async function openReview(entryId,section="overview"){
     if(isWaived)exceptions.append(exceptionButton("Reinstate reference","reinstate"));
     else if(!response?.verified){const dateLabel=el("label","Extended deadline (Central Time)"),date=el("input");date.type="date";date.value=extension||"";dateLabel.append(date);exceptions.append(dateLabel,exceptionButton("Grant or update extension","extend",date),exceptionButton("Waive reference","waive"));}
     if(extension)exceptions.append(exceptionButton("Remove extension","remove_extension"));
-    card.append(exceptions);
+    if(!d.existingRecordSelection||d.isTest)card.append(exceptions);
+    else card.append(el("p","Class of 2027: view or verify references already received; new invitations are closed.","help"));
     if(isWaived){refs.append(card);continue;}
     if(response?.verified){
      const {field,input:reason}=reviewField("Reason for invalidation","Explain why this reference is being invalidated",2,600);
@@ -1869,10 +1931,10 @@ async function openReview(entryId,section="overview"){
       verify.onclick=()=>action("verifyRequirement",{entryId,kind:"reference",slot},entryId);
       actions.append(verify);
      }
-     if(contact?.email){
+     if(contact?.email&&(!d.existingRecordSelection||d.isTest)){
       const invite=el("button",response?"Request a new response":"Invite "+label.toLowerCase(),"btn btn-outline");
       invite.type="button";invite.onclick=()=>invitation(entryId,"reference",slot);actions.append(invite);
-     }else card.append(el("p","Add a reference email in Student details to send an invitation.","help"));
+     }else if(!d.existingRecordSelection||d.isTest)card.append(el("p","Add a reference email in Student details to send an invitation.","help"));
      if(actions.childElementCount)card.append(actions);
     }
    }
@@ -2116,8 +2178,8 @@ async function action(name,payload,entryId){
   if(name==="recordReview"||name==="recuse")reviewDrafts.delete(entryId);
   notify(result.publicId?"Scholar recognition created: "+result.publicId:
    result.status?"Moved to "+statusText(result.status)+".":"Changes saved.");
-  if(name==="recuse"){notify("Recusal recorded. The file was removed from your queue.");await showCommittee();return;}
-  const nextSection=name==="setEligibility"&&payload.fromStatus==="screening"?"overview":section;
+  if(name==="recuse"){notify("Recusal recorded. The file was removed from your queue. Restore an accidental recusal under Recover my recused entries.");await showCommittee();return;}
+  const nextSection=(name==="setEligibility"&&payload.fromStatus==="screening")||name==="advanceExistingRecordToFinalist"?"overview":section;
   await openReview(entryId,nextSection);
  }catch(e){if(request===reviewRequest)notify(readable(e));}
  finally{if(button instanceof HTMLButtonElement)button.disabled=false;}
