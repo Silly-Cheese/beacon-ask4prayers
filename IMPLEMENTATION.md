@@ -74,3 +74,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for the current launch and verification comma
 ## Class of 2027 existing-record advancement
 
 Administrator-only `restoreMyRecusal`, `advanceExistingRecordToFinalist`, and `prepareRecognitionDocument` enforce per-entry authorization and transactional audit events. Finalist advancement uses documented existing materials; additional references and nomination follow-up are not selection gates for this cycle. Grade/GPA eligibility and guardian authorization remain mandatory. A test record may produce a marked test copy; a real record must have an active Scholar ID. Sole-founder final selection still uses the separate founder decision process.
+
+## Confidential result release
+
+`programSettings/{cycle}` stores the administrator-operated `resultsWithheld` setting and release epoch. The Class of 2027 defaults to withheld with no migration required. Individual exceptions only apply to the current epoch and status; a new decision clears the exception. Student APIs mask unreleased outcomes as `results_pending`, including Scholar identity and features. Public verification and Scholar claims require an actually released selected record. While held, final and eligibility-decline decisions do not queue new automatic decision mail. Release does not replay prior notifications. Admin-only previews remain available independently of release. The updated print templates set a per-job paper orientation and restore portrait afterward. The selection test suite checks these behaviors.

@@ -22,6 +22,27 @@ const staff=r=>{requireAuth(r);if(!(r.auth.token.admin===true||r.auth.token.revi
 const owner=r=>{requireAuth(r);if(r.auth.token.admin!==true)throw new HttpsError("permission-denied","Administrator access required.");};
 const isAdmin=r=>r.auth?.token?.admin===true;
 const intakeRef=db.collection("programSettings").doc(cycle);
+// Class of 2027 is private by default until the founder reveals results.
+const resultStages=["finalist","selected","not_selected"];
+const programFor=entry=>db.collection("programSettings").doc(entry.cycle||cycle);
+function releasePolicy(snapshot,entryCycle=cycle){
+ const withheld=snapshot.get("resultsWithheld")??(entryCycle==="2027");
+ return {withheld:withheld===true,epoch:Number(snapshot.get("resultsReleaseEpoch")||0)};
+}
+function entryRelease(entry,snapshot){
+ const policy=releasePolicy(snapshot,entry.cycle||cycle);
+ const own=entry.resultReleaseEpoch===policy.epoch&&typeof entry.resultReleaseVisible==="boolean"?entry.resultReleaseVisible:null;
+ return {...policy,override:own,visible:own??!policy.withheld};
+}
+const clearReleaseOverride={resultReleaseVisible:null,resultReleaseEpoch:null};
+const maskStudentResult=(entry,program)=>!["withdrawn","merged","draft"].includes(entry.status)&&!entryRelease(entry,program).visible;
+function studentSummary(entry,id,program){
+ const summary=safeSummary(entry,id),withheld=maskStudentResult(entry,program);
+ return {...summary,status:withheld?"results_pending":summary.status,resultsWithheld:withheld};
+}
+function requireReleasedScholar(entry,program){
+ if(entry.status!=="selected"||!entryRelease(entry,program).visible)throw new HttpsError("permission-denied","Scholar record unavailable.");
+}
 const centralDate=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit"});
 const intakeEnabled=snapshot=>snapshot.get("intakeOpen")??(legacyIntake.value().trim().toLowerCase()==="true");
 function intakeSettings(snapshot){
@@ -31,7 +52,7 @@ function intakeSettings(snapshot){
  const deadlinePassed=!!intakeDeadline&&[parts.year,parts.month,parts.day].join("-")>intakeDeadline;
  const today=[parts.year,parts.month,parts.day].join("-");
  const windows=Object.fromEntries(["claim","reference"].map(kind=>{const deadline=snapshot.get(kind+"Deadline")||null,manual=snapshot.get(kind+"ManuallyOpen")!==false;return [kind,{deadline,manual,open:manual&&(!deadline||today<=deadline)}];}));
- return {cycle,intakeOpen:intakeManuallyOpen&&!deadlinePassed,intakeManuallyOpen,intakeDeadline,deadlinePassed,windows,
+ return {cycle,intakeOpen:intakeManuallyOpen&&!deadlinePassed,intakeManuallyOpen,intakeDeadline,deadlinePassed,windows,resultsRelease:releasePolicy(snapshot),
   honoraryOnly:true,brandedVerification:beaconMail.enabled(),nominationPostalDelivery:true,nominationDeliveryDeferral:true,nominationNameLookup:true};
 }
 async function requireOpenIntake(tx){
@@ -190,6 +211,38 @@ exports.setIntakeStatus=onCall(opts,async r=>{
   });
  });
  return intakeSettings(await intakeRef.get());
+});
+// A new epoch resets individual exceptions without modifying selection records.
+// Revealing results only changes visibility; it does not send decision emails.
+exports.setResultsRelease=onCall(opts,async r=>{
+ owner(r);
+ if(typeof r.data?.withheld!=="boolean"||!Number.isInteger(r.data?.expectedEpoch))err("Choose a release action and reload the current settings.");
+ const withheld=r.data.withheld;
+ return db.runTransaction(async tx=>{
+  const program=await tx.get(intakeRef),prior=releasePolicy(program);
+  if(prior.epoch!==r.data.expectedEpoch)throw new HttpsError("failed-precondition","Results settings changed. Refresh the committee queue.");
+  const epoch=prior.epoch+1;
+  tx.set(intakeRef,{resultsWithheld:withheld,resultsReleaseEpoch:epoch,resultsReleaseUpdatedBy:r.auth.uid,resultsReleaseUpdatedAt:stamp()},{merge:true});
+  tx.create(db.collection("auditLogs").doc(),{action:withheld?"results_withheld_all":"results_revealed_all",cycle,epoch,actorUid:r.auth.uid,at:stamp()});
+  return {withheld,epoch};
+ });
+});
+exports.setEntryResultsRelease=onCall(opts,async r=>{
+ owner(r);
+ const id=str(r.data?.entryId,140),visible=r.data?.visible;
+ if(!id||id.includes("/")||typeof visible!=="boolean"||!Number.isInteger(r.data?.expectedEpoch))err("Choose an entry and a result release action.");
+ const ref=db.collection("entries").doc(id);
+ return db.runTransaction(async tx=>{
+  const [entry,recusal]=await Promise.all([tx.get(ref),tx.get(ref.collection("recusals").doc(r.auth.uid))]);
+  if(!entry.exists||!resultStages.includes(entry.get("status"))||entry.get("status")!==r.data?.fromStatus)
+   throw new HttpsError("failed-precondition","Record a current finalist or final decision before changing its release.");
+  if(recusal.exists)throw new HttpsError("permission-denied","You recused yourself from this entry.");
+  const d=entry.data(),program=await tx.get(programFor(d)),policy=releasePolicy(program,d.cycle||cycle);
+  if(policy.epoch!==r.data.expectedEpoch)throw new HttpsError("failed-precondition","Results settings changed. Reload the entry.");
+  tx.update(ref,{resultReleaseVisible:visible,resultReleaseEpoch:policy.epoch,resultReleaseUpdatedAt:stamp(),resultReleaseUpdatedBy:r.auth.uid});
+  tx.create(db.collection("auditLogs").doc(),{action:visible?"entry_results_revealed":"entry_results_withheld",entryId:id,actorUid:r.auth.uid,at:stamp(),status:d.status,epoch:policy.epoch});
+  return {ok:true,visible};
+ });
 });
 exports.getDraft=onCall(opts,async r=>{
  requireAuth(r);
@@ -538,7 +591,9 @@ exports.getMyEntries=onCall(opts,async r=>{
   db.collection("entries").where("applicantUid","==",r.auth.uid).limit(30).get(),nominationRequestRef(r.auth.uid).get()
  ]);
  const linked=q.docs.some(doc=>doc.get("type")==="nomination"&&nominationNameKey(doc.get("studentName"),doc.get("cycle")||cycle)===request.get("nameKey"));
- return {entries:q.docs.map(s=>safeSummary(s.data(),s.id)),nominationConnection:request.exists?{
+ const cycles=[...new Set(q.docs.map(doc=>doc.get("cycle")||cycle))];
+ const programs=new Map(await Promise.all(cycles.map(async key=>[key,await db.collection("programSettings").doc(key).get()])));
+ return {entries:q.docs.map(s=>studentSummary(s.data(),s.id,programs.get(s.get("cycle")||cycle))),nominationConnection:request.exists?{
   studentName:request.get("studentName"),denied:!!request.get("deniedAt")&&!linked,pending:!request.get("deniedAt")&&!request.get("approvedAt")&&!linked
  }:null};
 });
@@ -547,15 +602,16 @@ exports.getMyEntry=onCall(opts,async r=>{
  const id=str(r.data?.entryId,140),doc=await db.collection("entries").doc(id).get();
  if(!doc.exists||doc.get("applicantUid")!==r.auth.uid)throw new HttpsError("permission-denied","Entry unavailable.");
  const d=doc.data();
- const milestoneSnap=await doc.ref.collection("milestones").orderBy("createdAt","desc").limit(30).get();
+ const program=await programFor(d).get(),withheld=maskStudentResult(d,program);
+ const milestoneSnap=!withheld&&d.status==="selected"?await doc.ref.collection("milestones").orderBy("createdAt","desc").limit(30).get():null;
  return {entry:{
-   milestones:milestoneSnap.docs.map(m=>({id:m.id,title:m.get("title"),details:m.get("details"),date:m.get("date"),verified:m.get("verified")===true})),
-   ...safeSummary(d,doc.id),wasFinalist:!!d.finalistAt,preferredName:d.preferredName||"",
+   milestones:(milestoneSnap?.docs||[]).map(m=>({id:m.id,title:m.get("title"),details:m.get("details"),date:m.get("date"),verified:m.get("verified")===true})),
+   ...studentSummary(d,doc.id,program),wasFinalist:!withheld&&!!d.finalistAt,preferredName:d.preferredName||"",
    school:d.school,existingRecordSelection:existingRecordCycle(d),submittedAt:d.submittedAt?.toDate?.()?.toISOString?.()||null,
    guardianStatus:d.guardianStatus,referenceStatus:referencesSatisfied(d)&&[0,1].some(slot=>waived(d,slot))?"satisfied by waiver":d.referenceStatus,referenceWaivers:Object.fromEntries([0,1].map(slot=>[slot,waived(d,slot)])),referenceExtensions:d.referenceExtensions||{},
-   selectedAt:d.selectedAt?.toDate?.()?.toISOString?.()||null,publicId:d.publicId||null,
-   recognitionName:d.recognitionName||d.studentName,
-   deliveryPreference:d.deliveryPreference||"digital",address:d.address||null,opportunities:true,
+   selectedAt:withheld?null:d.selectedAt?.toDate?.()?.toISOString?.()||null,publicId:withheld?null:d.publicId||null,
+   recognitionName:withheld?d.studentName:d.recognitionName||d.studentName,
+   deliveryPreference:withheld?null:d.deliveryPreference||"digital",address:withheld?null:d.address||null,opportunities:!withheld&&d.status==="selected",
    nominationFollowUp:d.type==="nomination"?await nominationFollowUp(doc):null
  }};
 });
@@ -586,7 +642,7 @@ exports.listReviewQueue=onCall(opts,async r=>{
    requirementsPending:selectionRequirements(entry).length,
    accountConnectionNeeded:!entry.accountConfirmedAt&&![ "merged","withdrawn" ].includes(entry.status),
    accountLinked:!!entry.applicantUid,
-   ...(settings?{nominationDelivery:nominationDelivery(entry)}:{})}];
+   ...(settings?{nominationDelivery:nominationDelivery(entry),resultVisible:entryRelease(entry,settings).visible}: {})}];
  });
  return {entries,recusedEntries,nextCursor:q.size>80?page.at(-1).id:null,
   intake:settings?intakeSettings(settings):null,personalReviewQueue:true,accountProcessing:true,recusalRecovery:isAdmin(r),existingRecordSelection:true
@@ -607,6 +663,7 @@ exports.getReviewEntry=onCall(opts,async r=>{
   d.duplicateKey?db.collection("entries").where("duplicateKey","==",d.duplicateKey).limit(10).get():null
  ]);
  const mine=votes.docs.find(vote=>vote.id===r.auth.uid)?.data()||null;
+ const resultRelease=isAdmin(r)?entryRelease(d,await programFor(d).get()):null;
  const approvals=votes.docs.filter(vote=>vote.get("recommend")==="select").length;
  const manage=isAdmin(r);
  const needsConnection=d.type==="nomination"&&!d.applicantUid&&!["merged","withdrawn"].includes(d.status);
@@ -632,7 +689,7 @@ exports.getReviewEntry=onCall(opts,async r=>{
   decline:decisionBlockers(d,"decline",votes,mine)
  }:null;
  return {entry:{
-   ...safeSummary(d,id),selectionStages:true,canManage:isAdmin(r),existingRecordSelection:existingRecordCycle(d),finalistBasis:d.finalistBasis||null,recognitionDocumentIssuance:isAdmin(r),school:d.school,graduationYear:d.graduationYear,gpa:d.gpa,
+   ...safeSummary(d,id),selectionStages:true,canManage:isAdmin(r),resultRelease,existingRecordSelection:existingRecordCycle(d),finalistBasis:d.finalistBasis||null,recognitionDocumentIssuance:isAdmin(r),school:d.school,graduationYear:d.graduationYear,gpa:d.gpa,
    personalStatement:d.personalStatement,activities:d.activities,academicInterests:d.academicInterests,
    service:d.service,futureGoals:d.futureGoals,responsibilities:d.responsibilities,
    honors:d.honors,additionalInfo:d.additionalInfo,
@@ -789,13 +846,14 @@ exports.setEligibility=onCall(opts,async r=>{
   if(eligible&&(!Number.isFinite(s.get("gpa"))||s.get("gpa")<2.5))
    throw new HttpsError("failed-precondition","Verify an unweighted GPA of at least 2.5 before approving eligibility.");
   const status=s.get("status"),notes=str(r.data?.notes,1000);
+  const program=await tx.get(programFor(s.data()));
   if(!eligible&&notes.length<5)err("Record the reason for ineligibility.");
    const next=eligible?(entryProcessing(status)?status:status==="finalist"?"finalist":"under_review"):"not_selected";
   tx.update(ref,{verifiedEligibility:eligible,eligibilityNote:notes,status:next,lastUpdatedAt:stamp(),
-   ...(!eligible?{decision:"decline",decisionMethod:"ineligible",decisionFromStatus:status,decidedBy:r.auth.uid,selectedAt:null,publicId:null,founderNote:""}:{})});
+   ...(!eligible?{...clearReleaseOverride,decision:"decline",decisionMethod:"ineligible",decisionFromStatus:status,decidedBy:r.auth.uid,selectedAt:null,publicId:null,founderNote:""}:{})});
   tx.create(db.collection("auditLogs").doc(),{action:"eligibility_review",entryId:id,actorUid:r.auth.uid,at:stamp(),
    eligible,fromStatus:status,toStatus:next});
-   if(!eligible&&!s.get("isTest")&&mailEnabled.value()==="true"&&s.get("applicantEmail"))tx.create(db.collection("mail").doc(),{to:[s.get("applicantEmail")],createdAt:stamp(),message:{subject:"Beacon Scholars: Eligibility Decision",text:"Thank you for your Beacon Scholars submission. Following eligibility review, your entry does not meet the program eligibility requirements and will not proceed this cycle. Please contact Beacon if you believe this decision was made in error."}});
+   if(!eligible&&!releasePolicy(program,s.get("cycle")||cycle).withheld&&!s.get("isTest")&&mailEnabled.value()==="true"&&s.get("applicantEmail"))tx.create(db.collection("mail").doc(),{to:[s.get("applicantEmail")],createdAt:stamp(),message:{subject:"Beacon Scholars: Eligibility Decision",text:"Thank you for your Beacon Scholars submission. Following eligibility review, your entry does not meet the program eligibility requirements and will not proceed this cycle. Please contact Beacon if you believe this decision was made in error."}});
  });
  return {ok:true};
 });
@@ -825,7 +883,7 @@ exports.advanceExistingRecordToFinalist=onCall(opts,async r=>{
   if(needsNominationFollowUp(d))bypassed.push("nomination_follow_up");
   if(!referencesSatisfied(d))bypassed.push("references");
   if(!d.accountConfirmedAt)bypassed.push("account_processing");
-  tx.update(ref,{status:"finalist",verifiedEligibility:true,eligibilityNote:d.verifiedEligibility?d.eligibilityNote||"":reason,finalistAt:d.finalistAt||stamp(),finalistBasis:"existing_record",finalistReason:reason,finalistBy:r.auth.uid,lastUpdatedAt:stamp()});
+  tx.update(ref,{...clearReleaseOverride,status:"finalist",verifiedEligibility:true,eligibilityNote:d.verifiedEligibility?d.eligibilityNote||"":reason,finalistAt:d.finalistAt||stamp(),finalistBasis:"existing_record",finalistReason:reason,finalistBy:r.auth.uid,lastUpdatedAt:stamp()});
   tx.create(db.collection("auditLogs").doc(),{action:"finalist_existing_record",entryId:id,actorUid:r.auth.uid,at:stamp(),fromStatus:d.status,toStatus:"finalist",reason,existingEvidenceConfirmed:true,eligibilityConfirmed:!d.verifiedEligibility,bypassedRequirements:bypassed});
   return {ok:true,status:"finalist"};
  });
@@ -859,7 +917,7 @@ exports.moveSelectionStage=onCall(opts,async r=>{
    if(existingRecordCycle(entry))throw new HttpsError("failed-precondition","Use Advance to Finalist from existing records for the Class of 2027.");
    requireSelectionRequirements(entry);
   }
-  const changes={status:to,lastUpdatedAt:stamp()};
+  const changes={...clearReleaseOverride,status:to,lastUpdatedAt:stamp()};
   if(to==="finalist")changes.finalistAt=entry.finalistAt||stamp();
   if(to!=="finalist"){changes.finalistAt=null;changes.finalistBasis=null;changes.finalistReason=null;changes.finalistBy=null;}
   if(to==="screening"||to==="processing")changes.verifiedEligibility=false;
@@ -884,7 +942,7 @@ exports.createInvitation=onCall(opts,async r=>{
  const ref=db.collection("entries").doc(entryId),s=await ref.get();
  if(!s.exists)throw new HttpsError("not-found","Entry not found.");
  const d=s.data();
- if(kind==="scholar"&&d.status!=="selected")throw new HttpsError("failed-precondition","Students connect their nominations by name before selection.");
+ if(kind==="scholar"&&(d.status!=="selected"||!entryRelease(d,await programFor(d).get()).visible))throw new HttpsError("failed-precondition","Reveal the selected student’s results before issuing a Scholar account-claim invitation.");
  if(["merged","withdrawn"].includes(d.status)||(kind!=="scholar"&&["selected","not_selected"].includes(d.status)))throw new HttpsError("failed-precondition","Entry is not accepting this invitation.");
  const recipient=kind==="guardian"?{name:d.guardianName||"Guardian",email:d.guardianEmail}:
   kind==="scholar"?{name:d.studentName,email:d.applicantEmail}:{...(d.references||[])[slot]};
@@ -906,6 +964,7 @@ exports.createInvitation=onCall(opts,async r=>{
      (kind!=="scholar"&&entryClosed(record.status))||
      (kind==="guardian"&&(record.ageBand==="adult"||record.guardianStatus==="verified")))
    throw new HttpsError("failed-precondition","The entry changed. Reopen the selection file and try again.");
+  if(kind==="scholar"&&!entryRelease(record,await tx.get(programFor(record))).visible)throw new HttpsError("failed-precondition","Reveal the results before sending this invitation.");
   if(kind==="reference"&&existingRecordCycle(record)&&!record.isTest)throw new HttpsError("failed-precondition","The Class of 2027 will not consider additional references.");
   if(kind==="reference"&&waived(record,slot))throw new HttpsError("failed-precondition","This reference is waived.");
   if(kind==="reference"&&(await tx.get(ref.collection("references").doc(String(slot)))).get("verified")===true)
@@ -937,6 +996,10 @@ exports.createInvitation=onCall(opts,async r=>{
 exports.getInvitation=onCall(opts,async r=>{
  const token=str(r.data?.token,150),s=await db.collection("invitations").doc(hash(token)).get();
  if(!s.exists||s.get("expiresAt").toMillis()<Date.now()||s.get("status")!=="pending")throw new HttpsError("not-found","This invitation has expired or was already used.");
+ if(s.get("kind")==="scholar"){
+  const entry=await db.collection("entries").doc(s.get("entryId")).get();
+  if(!entry.exists||entry.get("status")!=="selected"||!entryRelease(entry.data(),await programFor(entry.data()).get()).visible)throw new HttpsError("not-found","This invitation is unavailable.");
+ }
  return {kind:s.get("kind"),recipientName:s.get("recipientName"),expiresAt:s.get("expiresAt").toDate().toISOString()};
 });
 exports.respondInvitation=onCall(opts,async r=>{
@@ -1040,21 +1103,21 @@ exports.finalizeDecision=onCall(opts,async r=>{
    if(method!=="override"&&blockers.length)throw new HttpsError("failed-precondition",blockers[0]);
    if(method==="override"&&decision==="select"&&(!d.verifiedEligibility||(d.ageBand!=="adult"&&d.guardianStatus!=="verified")))throw new HttpsError("failed-precondition","Selection overrides still require verified eligibility and applicable guardian consent.");
   const selected=decision==="select",entryCycle=d.cycle||cycle;
+  const program=await tx.get(programFor(d)),resultWithheld=releasePolicy(program,entryCycle).withheld;
   if(selected&&!d.isTest&&entryCycle===cycle){
    const lock=intakeRef;
    // Serialize roster changes, including when the selected-entries query is empty.
-   await tx.get(lock);
    const scholars=await tx.get(db.collection("entries").where("status","==","selected").where("cycle","==",entryCycle));
    if(scholars.docs.filter(doc=>!doc.get("isTest")).length>=2)throw new HttpsError("failed-precondition","Two Beacon Scholars have already been selected for this class.");
    tx.set(lock,{scholarRosterVersion:admin.firestore.FieldValue.increment(1)},{merge:true});
   }
   const publicId=selected?(d.isTest?"TEST-":"BCN-")+entryCycle+"-"+id.slice(0,8).toUpperCase():null;
-  tx.update(entry,{status:selected?"selected":"not_selected",decision,decisionFromStatus:d.status,decisionMethod:method,decisionOverrideReason:method==="override"?overrideReason:null,decidedBy:r.auth.uid,
+  tx.update(entry,{...clearReleaseOverride,status:selected?"selected":"not_selected",decision,decisionFromStatus:d.status,decisionMethod:method,decisionOverrideReason:method==="override"?overrideReason:null,decidedBy:r.auth.uid,
    selectedAt:selected?stamp():null,publicId,founderNote:selected?note:"",lastUpdatedAt:stamp()});
   tx.create(db.collection("auditLogs").doc(),{
    action:"decision_finalized",entryId:id,actorUid:r.auth.uid,at:stamp(),decision,decisionMethod:method,reviewCount:votes.size,overrideReason:method==="override"?overrideReason:null,overriddenRequirements:method==="override"?blockers:[]
   });
-  if(!d.isTest&&mailEnabled.value()==="true"&&d.applicantEmail){
+  if(!resultWithheld&&!d.isTest&&mailEnabled.value()==="true"&&d.applicantEmail){
    tx.create(db.collection("mail").doc(),{to:[d.applicantEmail],createdAt:stamp(),message:{
     subject:selected?"Beacon Scholars: Recognition Decision":"Beacon Scholars: Application Decision",
     text:selected?
@@ -1062,7 +1125,7 @@ exports.finalizeDecision=onCall(opts,async r=>{
       "Thank you for your Beacon Scholars submission. Following committee review, your entry was not selected this cycle. We appreciate your story and your willingness to be considered."
    }});
   }
-  return {ok:true,publicId};
+  return {ok:true,publicId,resultWithheld};
  });
 });
 // Issue a print-ready document only from a current, authorized selected record.
@@ -1084,8 +1147,8 @@ exports.prepareRecognitionDocument=onCall(opts,async r=>{
 exports.saveScholarPreferences=onCall(opts,async r=>{
  requireAuth(r);
  const id=str(r.data?.entryId,140),entry=db.collection("entries").doc(id),snap=await entry.get();
- if(!snap.exists||snap.get("applicantUid")!==r.auth.uid||snap.get("status")!=="selected")
-  throw new HttpsError("permission-denied","Scholar record unavailable.");
+ if(!snap.exists||snap.get("applicantUid")!==r.auth.uid)throw new HttpsError("permission-denied","Scholar record unavailable.");
+ requireReleasedScholar(snap.data(),await programFor(snap.data()).get());
  const preference=str(r.data?.deliveryPreference,20);
  if(!["digital","mail"].includes(preference))err("Choose digital or mail.");
  const address=r.data?.address||{};
@@ -1308,7 +1371,7 @@ exports.claimNomination=onCall(opts,async r=>{
  await db.runTransaction(async tx=>{
   const [fresh,e,program]=await Promise.all([tx.get(invite),tx.get(entry),tx.get(intakeRef)]);
   requireWindow(program,"claim");
-  if(fresh.get("status")!=="pending"||!e.exists||["merged","withdrawn"].includes(e.get("status")))throw new HttpsError("failed-precondition","Claim unavailable.");
+  if(fresh.get("status")!=="pending"||!e.exists||e.get("status")!=="selected"||!entryRelease(e.data(),(e.get("cycle")||cycle)===cycle?program:await tx.get(programFor(e.data()))).visible)throw new HttpsError("failed-precondition","Claim unavailable.");
   if(e.get("applicantUid")&&e.get("applicantUid")!==r.auth.uid)throw new HttpsError("already-exists","Record belongs to another account.");
   tx.update(entry,{applicantUid:r.auth.uid,applicantEmail:r.auth.token.email.toLowerCase(),lastUpdatedAt:stamp()});
   tx.update(invite,{status:"completed",usedAt:stamp()});
@@ -1323,6 +1386,7 @@ exports.verifyScholar=onCall(opts,async r=>{
  const q=await db.collection("entries").where("publicId","==",id).limit(1).get();
  if(q.empty||q.docs[0].get("isTest")||q.docs[0].get("status")!=="selected")return {valid:false};
  const d=q.docs[0].data();
+ if(!entryRelease(d,await programFor(d).get()).visible)return {valid:false};
  return {valid:true,classYear:d.cycle,program:"Beacon Scholars • Lumen Foundation",
    name:d.scholarAccepted===true&&d.publicityConsent===true?(d.recognitionName||d.studentName):null,
    privateRecord:d.publicityConsent!==true};
@@ -1330,8 +1394,8 @@ exports.verifyScholar=onCall(opts,async r=>{
 exports.addMilestone=onCall(opts,async r=>{
  requireAuth(r);
  const entryId=str(r.data?.entryId,140),entry=db.collection("entries").doc(entryId),snap=await entry.get();
- if(!snap.exists||snap.get("applicantUid")!==r.auth.uid||snap.get("status")!=="selected")
-  throw new HttpsError("permission-denied","Scholar account required.");
+ if(!snap.exists||snap.get("applicantUid")!==r.auth.uid)throw new HttpsError("permission-denied","Scholar record unavailable.");
+ requireReleasedScholar(snap.data(),await programFor(snap.data()).get());
  const title=str(r.data?.title,140),details=str(r.data?.details,800),date=str(r.data?.date,10);
  if(title.length<5||details.length<10||!/^\d{4}-\d{2}-\d{2}$/.test(date))err("Add a title, description and valid date.");
  const q=await entry.collection("milestones").limit(51).get();
@@ -1552,7 +1616,7 @@ exports.manageTestEntry=onCall({...opts,timeoutSeconds:120},async r=>{
    if(mode==="delete")tx.delete(ref);
    else{
     const remove=admin.firestore.FieldValue.delete();
-    tx.update(ref,{status:"processing",verifiedEligibility:false,eligibilityNote:"",decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,decidedBy:null,selectedAt:null,publicId:null,founderNote:"",finalistAt:null,finalistBasis:null,finalistReason:null,finalistBy:null,scholarAccepted:false,publicityConsent:false,recognitionName:remove,deliveryPreference:remove,address:remove,referenceCount:0,referenceStatus:"pending",referenceWaivers:{},referenceExtensions:{},guardianRecord:remove,guardianStatus:d.ageBand==="adult"?"not_required":"pending",nominationFollowUp:remove,entryKeyHash:remove,formsQueued:false,accountProcessingReturnStage:remove,lastUpdatedAt:stamp()});
+    tx.update(ref,{...clearReleaseOverride,status:"processing",verifiedEligibility:false,eligibilityNote:"",decision:null,decisionMethod:null,decisionOverrideReason:null,decisionFromStatus:null,decidedBy:null,selectedAt:null,publicId:null,founderNote:"",finalistAt:null,finalistBasis:null,finalistReason:null,finalistBy:null,scholarAccepted:false,publicityConsent:false,recognitionName:remove,deliveryPreference:remove,address:remove,referenceCount:0,referenceStatus:"pending",referenceWaivers:{},referenceExtensions:{},guardianRecord:remove,guardianStatus:d.ageBand==="adult"?"not_required":"pending",nominationFollowUp:remove,entryKeyHash:remove,formsQueued:false,accountProcessingReturnStage:remove,lastUpdatedAt:stamp()});
    }
   }
   tx.create(db.collection("auditLogs").doc(),{action:"test_"+mode,entryId:id,actorUid:r.auth.uid,at:stamp()});

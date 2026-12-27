@@ -7,13 +7,19 @@ const vm=require("node:vm");
 const fs=require("node:fs");
 const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"..","index.js"),"utf8");
-function setup(initial={}){
+function setup(initial={},options={}){
  const records=new Map(Object.entries(initial));let uidCounter=0;
- function collection(path){
-  return {doc(id){return ref(path+"/"+(id||"audit-"+(++uidCounter)));},path};
+ function collection(path,filters=[],limit=Infinity){
+  return {doc(id){return ref(path+"/"+(id||"audit-"+(++uidCounter)));},path,
+   where(key,op,value){return collection(path,[...filters,[key,op,value]],limit);},
+   orderBy(){return this;},limit(n){return collection(path,filters,n);},
+   async get(){const prefix=path+"/",docs=[...records.keys()].filter(k=>k.startsWith(prefix)&&!k.slice(prefix.length).includes("/"))
+    .map(k=>snap(ref(k))).filter(doc=>filters.every(([k,op,v])=>op==="=="&&doc.get(k)===v)).slice(0,limit);
+    return {docs,size:docs.length,empty:!docs.length};}
+  };
  }
  function ref(p){
-  return {path:p,id:p.split("/").at(-1),collection(name){return collection(p+"/"+name);}};
+  return {path:p,id:p.split("/").at(-1),collection(name){return collection(p+"/"+name);},get:async()=>snap(ref(p)),update:async d=>records.set(p,{...records.get(p),...d})};
  }
  function snap(r){
   const data=records.get(r.path);
@@ -21,16 +27,16 @@ function setup(initial={}){
  }
  const db={collection,runTransaction:async fn=>{
   const writes=[];
-  const tx={get:async r=>snap(r),update:(r,d)=>writes.push(()=>records.set(r.path,{...records.get(r.path),...d})),delete:r=>writes.push(()=>records.delete(r.path)),create:(r,d)=>writes.push(()=>records.set(r.path,d))};
+  const tx={get:async r=>r.get?r.get():snap(r),set:(r,d,o)=>writes.push(()=>records.set(r.path,o?.merge?{...records.get(r.path),...d}:d)),update:(r,d)=>writes.push(()=>records.set(r.path,{...records.get(r.path),...d})),delete:r=>writes.push(()=>records.delete(r.path)),create:(r,d)=>writes.push(()=>records.set(r.path,d))};
   const result=await fn(tx);writes.forEach(write=>write());return result;
  }};
  class HttpsError extends Error{constructor(code,message){super(message);this.code=code;}}
- const firestore=()=>db;firestore.FieldValue={serverTimestamp:()=>"TIMESTAMP"};
+ const firestore=()=>db;firestore.FieldValue={serverTimestamp:()=>"TIMESTAMP",increment:n=>n};
  const exports={};
  vm.runInNewContext(source+"\nexports.__requirements=selectionRequirements;",{
   exports,require:name=>{
    if(name==="firebase-functions/v2/https")return {onCall:(_opts,handler)=>handler,HttpsError};
-   if(name==="firebase-functions/params")return {defineString:(_name,opts)=>({value:()=>opts.default})};
+   if(name==="firebase-functions/params")return {defineString:(name,opts)=>({value:()=>name==="BEACON_EMAIL_ENABLED"&&options.mailEnabled?"true":opts.default})};
    if(name==="firebase-admin")return {initializeApp:()=>{},firestore};
    if(name==="./beacon-mail")return {deliveryWorker:()=>()=>{},enabled:()=>false};
    return require(name);
@@ -113,4 +119,66 @@ test("document preparation is admin-only and requires an active selected record"
  await assert.rejects(blocked.api.prepareRecognitionDocument(admin(request)),{code:"permission-denied"});
  const sandbox=setup({"entries/entry":{...selected,isTest:true,publicId:"TEST-2027-ENTRY000"}});
  const sample=await sandbox.api.prepareRecognitionDocument(admin(request));assert.equal(sample.record.isTest,true);
+});
+
+const student=(data,uid="student")=>({auth:{uid,token:{}},data});
+const selectedRecord={...record,type:"self",status:"selected",applicantUid:"student",publicId:"BCN-2027-ENTRY000",recognitionName:"Fictional Preferred Name",founderNote:"Private founder note",finalistAt:{},verifiedEligibility:true};
+test("withheld results mask all decision stages, scholar ID, Passport and public verification by default",async()=>{
+ const {api}=setup({"entries/entry":selectedRecord,"entries/declined":{...selectedRecord,status:"not_selected",publicId:null},"entries/finalist":{...selectedRecord,status:"finalist",publicId:null},"entries/review":{...selectedRecord,status:"under_review",publicId:null}});
+ const list=await api.getMyEntries(student({}));
+ assert.equal(list.entries.length,4);
+ for(const e of list.entries){assert.equal(e.status,"results_pending");assert.equal(e.resultsWithheld,true);}
+ for(const id of ["entry","declined","finalist","review"]){
+  const {entry}=await api.getMyEntry(student({entryId:id}));
+  assert.equal(entry.status,"results_pending");assert.equal(entry.publicId,null);assert.equal(entry.selectedAt,null);
+  assert.equal(entry.wasFinalist,false);assert.equal(entry.opportunities,false);assert.equal(entry.milestones.length,0);
+ }
+ const verification=await api.verifyScholar({data:{publicId:selectedRecord.publicId}});
+ assert.equal(verification.valid,false);
+ await assert.rejects(api.saveScholarPreferences(student({entryId:"entry",deliveryPreference:"digital"})),{code:"permission-denied"});
+ await assert.rejects(api.addMilestone(student({entryId:"entry"})),{code:"permission-denied"});
+ const document=await api.prepareRecognitionDocument(admin({entryId:"entry",kind:"letter"}));
+ assert.equal(document.record.publicId,selectedRecord.publicId);
+});
+test("individual releases are private to that result and global hold/reveal resets the exceptions",async()=>{
+ const {api,records,audit}=setup({"entries/entry":selectedRecord,"entries/declined":{...selectedRecord,status:"not_selected",publicId:null}});
+ await assert.rejects(api.setResultsRelease(reviewer({withheld:false,expectedEpoch:0})),{code:"permission-denied"});
+ await assert.rejects(api.setEntryResultsRelease(reviewer({entryId:"entry",visible:true,expectedEpoch:0,fromStatus:"selected"})),{code:"permission-denied"});
+ await api.setEntryResultsRelease(admin({entryId:"entry",visible:true,expectedEpoch:0,fromStatus:"selected"}));
+ assert.equal((await api.getMyEntry(student({entryId:"entry"}))).entry.status,"selected");
+ assert.equal((await api.getMyEntry(student({entryId:"declined"}))).entry.status,"results_pending");
+ assert.equal((await api.verifyScholar({data:{publicId:selectedRecord.publicId}})).valid,true);
+ await api.setResultsRelease(admin({withheld:true,expectedEpoch:0}));
+ assert.equal((await api.getMyEntry(student({entryId:"entry"}))).entry.status,"results_pending");
+ assert.equal((await api.verifyScholar({data:{publicId:selectedRecord.publicId}})).valid,false);
+ await assert.rejects(api.setResultsRelease(admin({withheld:false,expectedEpoch:0})),{code:"failed-precondition"});
+ await api.setResultsRelease(admin({withheld:false,expectedEpoch:1}));
+ assert.equal((await api.getMyEntry(student({entryId:"declined"}))).entry.status,"not_selected");
+ assert.equal((await api.getMyEntry(student({entryId:"entry"}))).entry.status,"selected");
+ await api.setEntryResultsRelease(admin({entryId:"entry",visible:false,expectedEpoch:2,fromStatus:"selected"}));
+ assert.equal((await api.getMyEntry(student({entryId:"entry"}))).entry.status,"results_pending");
+ assert.equal((await api.getMyEntry(student({entryId:"declined"}))).entry.status,"not_selected");
+ assert.equal(records.get("entries/entry").status,"selected");
+ assert.equal(audit().filter(a=>a.action.includes("results_")).length,4);
+ assert.equal([...records.keys()].filter(k=>k.startsWith("mail/")).length,0);
+});
+test("finalizing while held does not queue decision mail; a previously revealed finalist does not reveal a new decision",async()=>{
+ const initial={...selectedRecord,status:"finalist",publicId:null,applicantEmail:"fiction@example.test",resultReleaseVisible:true,resultReleaseEpoch:0};
+ const request={entryId:"entry",fromStatus:"finalist",decision:"select",reviewMethod:"override",overrideReason:"Existing fictional record reviewed."};
+ const held=setup({"entries/entry":initial},{mailEnabled:true});
+ const res=await held.api.finalizeDecision(admin(request));
+ assert.equal(res.resultWithheld,true);assert.equal(held.records.get("entries/entry").status,"selected");
+ assert.equal(held.records.get("entries/entry").resultReleaseVisible,null);
+ assert.equal([...held.records.keys()].filter(k=>k.startsWith("mail/")).length,0);
+ assert.equal((await held.api.getMyEntry(student({entryId:"entry"}))).entry.status,"results_pending");
+ const released=setup({"entries/entry":initial,"programSettings/2027":{resultsWithheld:false,resultsReleaseEpoch:1}},{mailEnabled:true});
+ await released.api.finalizeDecision(admin(request));
+ assert.equal([...released.records.keys()].filter(k=>k.startsWith("mail/")).length,1);
+});
+test("ineligibility declines also remain hidden and do not queue decision mail while withheld",async()=>{
+ const held=setup({"entries/entry":{...record,type:"self",status:"screening",applicantUid:"student",applicantEmail:"fiction@example.test"}},{mailEnabled:true});
+ await held.api.setEligibility(admin({entryId:"entry",fromStatus:"screening",eligible:false,notes:"Fictional eligibility test."}));
+ assert.equal(held.records.get("entries/entry").status,"not_selected");
+ assert.equal((await held.api.getMyEntry(student({entryId:"entry"}))).entry.status,"results_pending");
+ assert.equal([...held.records.keys()].filter(k=>k.startsWith("mail/")).length,0);
 });
