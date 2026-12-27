@@ -1,12 +1,16 @@
 # Beacon Scholars
 
-**Beacon Scholars**, an initiative of [The Prayer Project](https://ask4prayers.com/).
+**Beacon Scholars**, an educational recognition initiative of Lumen Foundation, originally founded through [The Prayer Project](https://ask4prayers.com/).
 
-- Main website: https://beacon.ask4prayers.com
+- Main website (through the Class of 2027 cycle): https://beacon.ask4prayers.com
+- After this cycle, the website will move to a new domain associated with Lumen Foundation (address to be announced).
 - Public website hosting: **GitHub Pages** (main branch, root directory)
 - Secure backend: Firebase Auth, Firestore, Cloud Functions, optional Firebase Trigger Email extension
 - Firebase project: \`beacon-ask4prayers\`
 - Look and feel: The Prayer Project's black-and-warm-beige palette
+
+## Class of 2027 announcement
+All finalist and Scholar selections will be based solely on materials already received as of December 26, 2026. No additional selection materials will be considered. Eligibility verification and necessary guardian authorization remain separate administrative safeguards.
 
 ## Current functionality
 - Required email/password account registration before student applications.
